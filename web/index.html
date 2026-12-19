@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>DropBoard</title>
+<link rel="icon" href="/mark.svg">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand"><img src="/mark.svg" alt=""><strong>DropBoard</strong></div>
+  <span class="slash">/</span>
+  <button id="board"><span id="slug">desk</span><i data-i="ChevronDown"></i></button>
+  <nav>
+    <button id="canvasTab"><i data-i="LayoutDashboard"></i>画布</button>
+    <button id="listTab"><i data-i="List"></i>最近内容</button>
+  </nav>
+  <div class="right">
+    <span id="status" role="status"></span>
+    <button id="refresh" title="刷新" aria-label="刷新"><i data-i="RefreshCw"></i></button>
+    <button id="share" class="primary"><i data-i="QrCode"></i>分享</button>
+  </div>
+</header>
+<main>
+  <div id="viewport">
+    <div id="world"></div>
+  </div>
+  <section id="list" hidden></section>
+  <div id="empty" hidden>
+    <svg class="drawing" viewBox="0 0 190 132" fill="none" aria-hidden="true">
+      <ellipse cx="97" cy="115" rx="66" ry="6" fill="#e8e7f6" opacity=".6"/>
+      <g transform="rotate(-12 74 63)" stroke-linecap="round">
+        <rect x="39" y="17" width="73" height="89" rx="10" fill="white" stroke="#b1a9f5" stroke-width="2"/>
+        <path d="M53 35h27" stroke="#8677ef" stroke-width="5"/>
+        <path d="M53 49h44M53 60h37M53 71h30" stroke="#d8d4f9" stroke-width="4"/>
+      </g>
+      <g transform="rotate(9 115 80)">
+        <rect x="74" y="46" width="84" height="65" rx="11" fill="#f7f6ff" stroke="#8c7df2" stroke-width="2"/>
+        <rect x="81" y="53" width="70" height="51" rx="6" fill="#e2dfff"/>
+        <circle cx="97" cy="67" r="6" fill="#ffbd69"/>
+        <path d="M81 95l15-13q4-3 8 0l23 22H87q-6 0-6-6z" fill="#ab9ff5"/>
+        <path d="M99 104l26-32q4-5 9 0l17 19v7q0 6-6 6z" fill="#7968ea"/>
+      </g>
+      <path d="M136 17v16m-8-8h16M20 66v10m-5-5h10" stroke="#998af6" stroke-linecap="round" stroke-width="3"/>
+      <circle cx="172" cy="52" r="3.5" fill="#ffbd69"/>
+    </svg>
+    <h1>把内容放到这里</h1>
+    <p id="hint"></p>
+    <div class="emptyActions"><button id="addText"><i data-i="Type"></i>添加文字</button><button id="pick"><i data-i="Upload"></i>上传文件</button></div>
+  </div>
+  <div class="dock" id="tools">
+    <button data-tool="select" title="选择 (V)" aria-label="选择"><i data-i="MousePointer2"></i></button>
+    <button data-tool="hand" title="平移 (H)" aria-label="平移"><i data-i="Hand"></i></button>
+    <b></b>
+    <button data-tool="pen" title="画笔 (P)" aria-label="画笔"><i data-i="Pencil"></i></button>
+    <button data-tool="text" title="添加文字 (T)" aria-label="添加文字"><i data-i="Type"></i></button>
+    <button id="upload" title="上传文件" aria-label="上传文件"><i data-i="Paperclip"></i></button>
+    <b></b>
+    <button id="remove" title="删除选中对象 (Delete)" aria-label="删除选中对象" disabled><i data-i="Trash2"></i></button>
+  </div>
+  <div id="penOptions" class="dock" hidden></div>
+  <div class="dock" id="zoom">
+    <button id="minus" aria-label="缩小"><i data-i="Minus"></i></button>
+    <button id="scale" title="重置缩放">100%</button>
+    <button id="plus" aria-label="放大"><i data-i="Plus"></i></button>
+    <b></b><button id="fit" title="显示全部" aria-label="显示全部"><i data-i="Scan"></i></button>
+  </div>
+  <button class="primary" id="add" hidden><i data-i="Plus"></i>添加内容</button>
+  <div id="tasks" aria-live="polite"></div>
+  <div id="drop" hidden>松开以添加到当前板</div>
+  <div id="toast" role="status" hidden></div>
+</main>
+<dialog id="modal"><div id="panel"></div></dialog>
+<input type="file" id="files" multiple hidden>
+<input type="file" id="photos" accept="image/*" multiple hidden>
+</body>
+</html>

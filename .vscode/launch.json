@@ -1,0 +1,45 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "node",
+      "request": "launch",
+      "name": "DropBoard · 本机",
+      "program": "${workspaceFolder}/server/main.js",
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "HOST": "127.0.0.1"
+      },
+      "skipFiles": [
+        "<node_internals>/**"
+      ],
+      "console": "internalConsole",
+      "internalConsoleOptions": "openOnSessionStart",
+      "serverReadyAction": {
+        "action": "openExternally",
+        "pattern": "DropBoard (http://\\S+/b/desk)",
+        "uriFormat": "%s"
+      }
+    },
+    {
+      "type": "node",
+      "request": "launch",
+      "name": "DropBoard · 局域网调试（含 iPhone）",
+      "program": "${workspaceFolder}/server/main.js",
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "HOST": "0.0.0.0"
+      },
+      "skipFiles": [
+        "<node_internals>/**"
+      ],
+      "console": "internalConsole",
+      "internalConsoleOptions": "openOnSessionStart",
+      "serverReadyAction": {
+        "action": "openExternally",
+        "pattern": "DropBoard (http://\\S+/b/desk)",
+        "uriFormat": "%s"
+      }
+    }
+  ]
+}
