@@ -46,14 +46,45 @@ export function geometry(input, old) {
     check(old?.type === 'image' && typeof input.mirror === 'boolean', '图片方向无效')
     box.mirror = input.mirror
   }
+  if (input.level !== undefined) {
+    check(!old?.parent && Number.isSafeInteger(input.level), '层级无效')
+    box.level = input.level
+  }
+  if (input.crop !== undefined) {
+    const c = input.crop
+    check(old?.type === 'image' && (c === null || (
+      [c.x, c.y, c.w, c.h].every(Number.isFinite) && c.x >= 0 && c.y >= 0 &&
+      c.w >= .0001 && c.h >= .0001 && c.x + c.w <= 1.0000001 && c.y + c.h <= 1.0000001
+    )), '裁剪范围无效')
+    box.crop = c && { x: c.x, y: c.y, w: c.w, h: c.h }
+  }
+  if (old?.type === 'text') Object.assign(box, typography(input))
   return box
+}
+
+function typography(input) {
+  const style = {}
+  for (const key of ['bold', 'italic', 'underline']) {
+    if (input[key] === undefined) continue
+    check(typeof input[key] === 'boolean')
+    style[key] = input[key]
+  }
+  if (input.fontSize !== undefined) {
+    check(Number.isInteger(input.fontSize) && input.fontSize >= 8 && input.fontSize <= 144, '字号无效')
+    style.fontSize = input.fontSize
+  }
+  if (input.color !== undefined) {
+    check(typeof input.color === 'string' && /^#[0-9a-f]{6}$/i.test(input.color), '颜色无效')
+    style.color = input.color
+  }
+  return style
 }
 
 export function newObject(input) {
   const box = geometry(input)
   if (input.type === 'text') {
     check(typeof input.text === 'string' && input.text.trim() && input.text.length <= 50000, '文字不能为空或超过 50000 字')
-    return { ...box, type: 'text', text: input.text }
+    return { ...box, ...typography(input), type: 'text', text: input.text }
   }
   const { points, color, parent, size, brush = 'line' } = input
   check(['line', 'pen', 'rect', 'arrow'].includes(brush))

@@ -1,4 +1,4 @@
-import { bounds, type Orientation } from './geometry'
+import { full, bounds, type Orientation } from './geometry'
 import { icon, type Icon } from './icons'
 import { trace, type Mark, type Brush } from './pen'
 export { icon }
@@ -122,7 +122,9 @@ export async function copy(text: string, source: HTMLElement) {
 export const dialogOpen = () => dialog.open
 
 export type Box = { x: number; y: number; w: number; h: number }
-export type Item = Box & Orientation & {
+export type Typography = { fontSize?: number; bold?: boolean; italic?: boolean; underline?: boolean; color?: string }
+export type Item = Box & Orientation & Typography & {
+  level?: number; crop?: Box | null
   id: string; type: 'image' | 'file' | 'stroke' | 'text'; created: number; revision: number
   name: string; bytes: number; text: string; attachment: string
   parent?: string; brush?: Brush; points: number[][]; color: string; size: number; baseW: number; baseH: number
@@ -192,7 +194,10 @@ export function picture(board: Board, obj: Item, modal = false) {
     wrap.append(el('span', 'note', '此设备无法预览，请下载原图'))
   }
   const svg = layer()
-  svg.setAttribute('viewBox', '0 0 ' + obj.baseW + ' ' + obj.baseH)
+  const c = obj.crop ?? full
+  Object.assign(img.style, { width: 100 / c.w + '%', height: 100 / c.h + '%',
+    left: -100 * c.x / c.w + '%', top: -100 * c.y / c.h + '%' })
+  svg.setAttribute('viewBox', [c.x * obj.baseW, c.y * obj.baseH, c.w * obj.baseW, c.h * obj.baseH].join(' '))
   svg.setAttribute('preserveAspectRatio', 'none')
   for (const mark of board.objects) {
     if (mark.parent === obj.id) svg.append(ink(mark, mark.id))
@@ -233,7 +238,7 @@ export function operation() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), v => v.toString(16).padStart(2, '0')).join('')
 }
 
-export type Result = { id: string; undo: string | null }
+export type Result = { ids?: string[]; id: string; undo: string | null }
 export function sendFile(path: string, file: File, headers: Record<string, string>, progress: (n: number) => void) {
   return new Promise<Result>((resolve, reject) => {
     const xhr = new XMLHttpRequest()

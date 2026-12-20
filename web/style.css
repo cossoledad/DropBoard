@@ -122,7 +122,7 @@ main { position: relative; flex: 1; min-height: 0; overflow: hidden }
 /* Objects and embedded editor */
 .object { position: absolute; cursor: grab }
 .object:active { cursor: grabbing }
-.object.selected { z-index: 2 }
+
 .object.selected:not(.image), .object.selected .frame {
   outline: calc(1px * var(--inverse)) solid #456e60; outline-offset: calc(3px * var(--inverse));
 }
@@ -132,13 +132,13 @@ main { position: relative; flex: 1; min-height: 0; overflow: hidden }
 .fileLabel div { min-width: 0 }
 .fileLabel svg { width: 34px; height: 34px; color: var(--accent) }
 .fileLabel strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 550 }
-.textBody, .editor textarea { white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; font-size: 16px; line-height: 24px; overflow: auto }
-.object.text .textBody, .editor textarea { padding: 8px 10px; width: 100% }
+.textBody, .editor textarea { white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; font-size: 16px; line-height: 1.5; overflow: auto }
+.textBody.measure, .object.text .textBody, .editor textarea { padding: 8px 10px; width: 100% }
 .object.text .textBody { max-height: 100% }
 .object.editing { visibility: hidden }
-.controls { transform: scale(var(--inverse)); transform-origin: top left; display: none; pointer-events: auto }
+.controls { z-index: 2; transform: scale(var(--inverse)); transform-origin: top left; display: none; pointer-events: auto }
 .selected .controls { display: flex }
-#world.multiple :is(.controls,.resize,.turn), .turning .controls { display: none }
+#world.multiple .object :is(.controls,.resize,.turn), .turning .controls { display: none }
 .move { cursor: move }
 #writing { z-index: 3 }
 .editor { background: var(--paper); position: relative; outline: 1px solid #798978 }
@@ -158,8 +158,8 @@ main { position: relative; flex: 1; min-height: 0; overflow: hidden }
 /* Pictures and their local annotation layer */
 .object.image { pointer-events: none }
 .frame { width: 100%; height: 100%; position: relative; pointer-events: auto }
-.picture { position: relative; width: 100%; height: 100% }
-.picture img { display: block; width: 100%; height: 100% }
+.picture { overflow: hidden; position: relative; width: 100%; height: 100% }
+.picture img { position: absolute; display: block; width: 100%; height: 100% }
 .object img { box-shadow: 0 0 0 var(--hair) var(--line) }
 .photoStage { position: relative; width: min(100%, calc(32vh * var(--ratio))); margin: auto }
 .photoStage .frame { position: absolute; left: 50%; top: 50% }
@@ -262,7 +262,7 @@ input:focus, textarea:focus { border-color: var(--accent) }
   .rowActions { margin-top: 8px; padding-top: 6px; gap: 1px }
   .rowActions button, .rowActions a { padding: 0 5px }
   #tools { gap: 0; padding: 4px; max-width: 98vw; overflow-x: auto }
-  #tools button { width: min(10vw,40px); min-width: 31px; height: 40px; padding-bottom: 0 }
+  #tools button { width: min(9vw,40px); min-width: 28px; height: 40px; padding-bottom: 0 }
   #tools kbd, #history b, #history #help { display: none }
   #history, #zoom { padding: 2px }
   #history button, #zoom button { min-width: 32px; height: 32px }
@@ -278,3 +278,50 @@ input:focus, textarea:focus { border-color: var(--accent) }
   .rowActions time { font-size: 11px }
 }
 @media (max-height: 470px) { .drawing { display: none } }
+
+/* Contextual controls stay in screen pixels at any zoom. */
+.textBody.measure { position: fixed; left: -20000px; visibility: hidden }
+.controls, .regionBar { max-width: calc(100vw - 16px); overflow-x: auto; scrollbar-width: none }
+.controls button, .controls a { padding: 0 6px; min-width: 32px }
+.controls button[aria-pressed] { font: 18px Georgia, serif }
+.controls button.bold { font-weight: 700 }
+.controls button.italic { font-style: italic }
+.controls button.underline { text-decoration: underline }
+.controls button[aria-pressed=true] { background: var(--shade); color: var(--accent) }
+.controls input[type=color] { flex: none; height: 30px; width: 30px; border: 0; padding: 1px 4px; cursor: pointer }
+.controls select, .regionBar select {
+  flex: none; width: auto; height: 32px; padding: 2px 4px; border: 0; font-size: 13px; cursor: pointer;
+}
+.formatBar { display: flex; align-items: center; gap: 1px }
+.controls.multiBar { display: flex }
+.multiBar button:nth-child(3n+2) { border-left: var(--hair) solid var(--line); border-radius: 0 }
+.guide { position: absolute; pointer-events: none; opacity: .85; color: #bf613d }
+.guide.x { top: 0; bottom: 0; border-left: 1px dashed }
+.guide.y { left: 0; right: 0; border-top: 1px dashed }
+#viewport:is([data-tool=crop],[data-tool=capture]) { cursor: crosshair }
+.mask {
+  position: absolute; outline: 1px solid white; box-shadow: 0 0 0 2px var(--accent), 0 0 0 20000px #1a2c2955;
+  pointer-events: none;
+}
+.picture .mask { outline-width: calc(1px * var(--inverse)); background:
+  linear-gradient(to right, transparent 33%, #ffffff90 33.3%, transparent 33.6%, transparent 66%, #ffffff90 66.6%, transparent 67%),
+  linear-gradient(to bottom, transparent 33%, #ffffff90 33.3%, transparent 33.6%, transparent 66%, #ffffff90 66.6%, transparent 67%) }
+.regionBar, .regionBar div { display: flex; align-items: center; gap: 2px }
+.regionBar {
+  position: absolute; left: 50%; transform: translateX(-50%); bottom: var(--bottom); z-index: 4;
+  background: var(--paper); box-shadow: var(--shadow); border: var(--hair) solid var(--edge); border-radius: 3px;
+  padding: 4px; font-size: 13px; white-space: nowrap; cursor: default;
+}
+.regionBar span:not(:empty) { margin: 0 8px; color: var(--accent); font-variant-numeric: tabular-nums }
+#viewport:is([data-tool=capture],[data-tool=crop]) ~ :is(#tools,#history,#zoom) { visibility: hidden }
+#context { width: 220px }
+#context button { height: 32px }
+@media (max-width: 370px) {
+  .controls button, .controls a { min-width: 28px; padding: 0 4px }
+  .regionBar { gap: 0; padding: 2px; font-size: 12px }
+  .regionBar button { min-width: 30px; padding: 0 4px }
+}
+
+.guide:not(:empty) { font: 12px Consolas, monospace; padding: 5px; white-space: nowrap }
+@media (hover: hover) and (pointer: fine) { .controls .more { display: none } }
+@media (pointer: coarse) { .multiBar button { min-width: 29px; padding: 0 4px } }

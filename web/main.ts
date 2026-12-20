@@ -1,9 +1,12 @@
-import type { Orientation } from './geometry'
+import { envelope, reframe } from './geometry'
+import { align, ordered, reorder } from './layout'
+import { imagePng } from './export'
+import { measureText, styleText } from './typography'
 import QRCode from 'qrcode'
 import { canvas } from './canvas'
 import {
   $, api, button, close, copy, dialogOpen, download, el, Failure, fileLabel, formatSize,
-  icon, modal, popover, togglePanel, operation, pathFor, galleryPicture, pruneImages, sendFile, toast, type Board, type Box, type Item, type Result
+  icon, modal, popover, togglePanel, operation, pathFor, galleryPicture, pruneImages, sendFile, toast, type Board, type Box, type Item, type Result, type Typography
 } from './ui'
 
 type Session = {
@@ -15,6 +18,7 @@ const mobile = matchMedia('(max-width: 700px), (pointer: coarse)')
 let recent = mobile.matches
 let active: Session
 const pad = canvas({
+  format, duplicate, align: (items, mode) => commit(align(items, mode)),
   text: at => textInput(at), preview, remove, menu, shift, edit: obj => textInput(undefined, obj),
   move: (obj, to) => change(obj, to),
   stroke: mark => create(mark)
@@ -66,7 +70,7 @@ function renderList(board: Board) {
     const time = el('time', '', new Date(obj.created).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }))
     tools.append(time)
     if (obj.type === 'text') {
-      const body = el('div', 'textBody', obj.text)
+      const body = styleText(el('div', 'textBody', obj.text), obj)
       row.append(body)
       tools.append(button('Edit', '编辑文字', () => textInput(undefined, obj)), button('Copy', '复制', () => copy(obj.text, body), true))
     } else if (obj.type === 'file') {
@@ -98,7 +102,9 @@ function preview(obj: Item) {
   const pic = galleryPicture(board, obj, true)
   panel.parentElement!.style.setProperty('--image-ratio', pic.style.getPropertyValue('--ratio'))
   const footer = el('div', 'footer')
-  footer.append(button('Pencil', '标注', () => focus(obj, true), true), download(board.slug, obj, '下载原图'))
+  footer.append(button('Pencil', '标注', () => focus(obj, true), true),
+    button('Copy', '复制含标注图片', () => imagePng(board, obj, true)),
+    button('Download', '下载含标注图片', () => imagePng(board, obj, false)), download(board.slug, obj, '下载原图'))
   panel.append(pic, footer)
 }
 
@@ -218,6 +224,10 @@ function task(session: Session, label: string, work: (progress: (n: number) => v
       await sync(session)
       if (session !== active) return
       done()
+      if (result.ids && !recent) {
+        pad.setTool('select')
+        pad.select(result.ids)
+      }
       if (!session.jobs.size) {
         if (session.board?.objects.length === 0) $('empty').hidden = false
         const next = session.queued.shift()
@@ -249,16 +259,25 @@ function create(obj: object, box?: Box, refit = !!box) {
 function rotateImage(obj: Item, degrees: number) {
   change(obj, { angle: (obj.angle ?? 0) + degrees })
 }
-function change(obj: Item, pos: Point | Box | Orientation | { text: string; h: number }) {
+function change(obj: Item, pos: Partial<Item>) {
   const session = active
   task(session, '保存中', () => api<Result>(pathFor(session.slug) + '/objects/' + obj.id,
     'PATCH', { ...pos, revision: obj.revision }))
 }
 function batch(objects: Item[], delta?: Point) {
-  const session = active
   const changes = objects.map(({ id, revision, x, y }) => ({
     id, revision, ...(delta ? { x: x + delta.x, y: y + delta.y } : { remove: true })
   }))
+  commit(changes)
+}
+function format(objects: Item[], style: Typography) {
+  commit(objects.filter(o => o.type === 'text').map(o => ({
+    id: o.id, revision: o.revision, ...style, h: measureText(o.text, o.w, { ...o, ...style })
+  })))
+}
+function commit(changes: object[]) {
+  if (!changes.length) return
+  const session = active
   task(session, '保存中', () => api<Result>(pathFor(session.slug) + '/batch', 'POST', { changes }))
 }
 function shift(objects: Item[], dx: number, dy: number) {
@@ -274,13 +293,9 @@ function remove(objects: Item[], source?: HTMLElement) {
   panel.append(el('span', '', objects.length > 1 ? '删除 ' + objects.length + ' 项？' : '删除此项？'), button('X', '取消', close), confirm)
 }
 type Point = { x: number; y: number }
-function textHeight(text: string) {
-  const lines = text.split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 17)), 0)
-  return Math.min(340, 38 + lines * 24)
-}
 function textItem(text: string, at?: Point) {
   if (!text.trim() || !active.board) return
-  const box = pad.place(310, textHeight(text), at, active.reserved)
+  const box = pad.place(310, measureText(text, 310), at, active.reserved)
   create({ ...box, text, type: 'text' }, box)
 }
 let editor: { save: () => void; cancel: () => void; field: HTMLTextAreaElement } | undefined
@@ -299,6 +314,7 @@ function textInput(at?: Point, obj?: Item) {
   field.maxLength = 50000
   field.value = obj?.text ?? ''
   field.rows = 1
+  if (obj) styleText(field, obj)
   if (box) {
     Object.assign(wrap.style, { left: box.x + 'px', top: box.y + 'px', width: box.w + 'px' })
     if (obj) {
@@ -309,7 +325,7 @@ function textInput(at?: Point, obj?: Item) {
   function finish(commit: boolean) {
     if (editor?.field !== field) return
     const text = field.value
-    const height = Math.min(340, field.offsetHeight)
+    const height = measureText(text, obj?.w ?? box?.w ?? 310, obj)
     editor = undefined
     delete host.dataset.edit
     document.querySelector('.object.editing')?.classList.remove('editing')
@@ -453,11 +469,99 @@ for (const id of ['files', 'photos']) {
   const input = $<HTMLInputElement>(id)
   input.onchange = () => { files(Array.from(input.files || [])); input.value = '' }
 }
+// A native text selection always takes priority. Only a local marker travels
+// through the OS clipboard alongside plain text. Server tokens stay in this tab.
+type Clip = { source: string; marker: string; origin: Box; count: number; ready: Promise<Result & { token: string }> }
+let clipboard: Clip | undefined
+const touchPaste = button('ClipboardPaste', '粘贴白板对象', () => { if (clipboard) paste(clipboard) })
+touchPaste.hidden = true
+touchPaste.id = 'touchPaste'
+$('redo').after(touchPaste)
+let localCopy: { marker: string; plain: string } | undefined
+window.addEventListener('blur', () => { localCopy = undefined })
+document.addEventListener('copy', () => { localCopy = undefined }, true)
+document.addEventListener('cut', () => { localCopy = undefined }, true)
+const clipType = 'application/x-dropboard'
+function capture(objects: Item[], cut = false): Clip {
+  const session = active
+  const items = ordered(objects).map(({ id, revision }) => ({ id, revision }))
+  const op = operation()
+  const clip: Clip = { source: session.slug, marker: operation(), origin: envelope(objects), count: 0, ready: request() }
+  function request() {
+    return api<Result & { token: string }>(pathFor(session.slug) + '/capture', 'POST', { items, cut, op })
+  }
+  if (cut) {
+    let first = true
+    task(session, '剪切中', () => {
+      if (!first) clip.ready = request()
+      first = false
+      return clip.ready
+    })
+  }
+  return clip
+}
+function copyItems(objects: Item[], cut = false, event?: ClipboardEvent) {
+  const session = active
+  const last = clipboard
+  const clip = clipboard = capture(objects, cut)
+  const plain = objects.map(o => o.text ?? o.name ?? '笔迹').join('\n')
+  let native = false
+  function write(e: ClipboardEvent) {
+    if (!e.clipboardData) return
+    e.preventDefault()
+    e.clipboardData.setData('text/plain', plain)
+    e.clipboardData.setData(clipType, clip.marker)
+    native = true
+  }
+  if (event) write(event)
+  else {
+    document.addEventListener('copy', write, true)
+    try { document.execCommand('copy') } catch { /* right-click paste still works */ }
+    document.removeEventListener('copy', write, true)
+  }
+  localCopy = { marker: clip.marker, plain }
+  clip.ready.then(() => {
+    if (clipboard === clip && mobile.matches) touchPaste.hidden = false
+    if (session === active && clipboard === clip) toast(native ? (cut ? '已剪切' : '已复制') : '已暂存，可右键粘贴')
+  }, err => {
+    if (clipboard === clip && !cut) clipboard = last
+    if (session === active && !cut) toast(err.message)
+  })
+}
+function paste(clip: Clip, at?: Point) {
+  const session = active, op = operation()
+  const offset = 24 * ++clip.count
+  const dx = at ? at.x - clip.origin.x : offset
+  const dy = at ? at.y - clip.origin.y : offset
+  task(session, '粘贴中', async () => {
+    const { token } = await clip.ready
+    return api<Result>(pathFor(session.slug) + '/paste', 'POST', { source: clip.source, token, dx, dy, op })
+  }, !at && (session.slug !== clip.source || recent))
+}
+function duplicate(objects: Item[]) {
+  paste(capture(objects))
+}
+function nativeCopy(e: ClipboardEvent) {
+  if (e.defaultPrevented || editor || recent || dialogOpen() || getSelection()?.toString() || pad.busy()) return
+  const items = pad.chosen()
+  if (items.length && !items[0].parent) copyItems(items, e.type === 'cut', e)
+}
+document.oncopy = document.oncut = nativeCopy
+let plainPaste = false
+window.addEventListener('blur', () => { plainPaste = false })
 document.onpaste = e => {
   if (editor || dialogOpen() || !active.board || !e.clipboardData) return
   e.preventDefault()
-  if (e.clipboardData.files.length) files(Array.from(e.clipboardData.files))
-  else textItem(e.clipboardData.getData('text/plain'))
+  const data = e.clipboardData, plain = data.getData('text/plain')
+  const marker = data.getData(clipType)
+  if (plainPaste && plain) { plainPaste = false; textItem(plain); return }
+  // Some WebKit builds strip custom types. Permit this fallback only until the
+  // next copy or window switch, and never let it swallow external files.
+  const local = !marker && localCopy && !data.files.length &&
+    (localCopy.plain === plain || (!plain && !data.getData('text/html')))
+  if (clipboard && (marker === clipboard.marker || (local && clipboard.marker === localCopy?.marker))) paste(clipboard)
+  else if (data.files.length) files(Array.from(data.files))
+  else textItem(plain)
 }
 document.ondragover = e => {
   e.preventDefault()
@@ -471,7 +575,7 @@ document.ondrop = e => {
 }
 const tools: Record<string, string> = {
   '1': 'hand', h: 'hand', '2': 'select', v: 'select', '3': 'rect', r: 'rect',
-  '4': 'pen', p: 'pen', b: 'pen', '5': 'text', t: 'text', '6': 'arrow', a: 'arrow', e: 'erase'
+  '4': 'pen', p: 'pen', b: 'pen', '5': 'text', t: 'text', '6': 'arrow', a: 'arrow', e: 'erase', s: 'capture'
 }
 function help() {
   const panel = popover($('help'), 'shortcuts')
@@ -484,6 +588,10 @@ function help() {
     ['右转 · 左转图片', 'Shift + R · Shift + L'], ['微调 · 快移', '方向键 · Shift + 方向键'],
     ['正方形 · 约束箭头方向', '绘制时按 Shift'], ['撤销 · 重做', 'Ctrl + Z · Ctrl + Shift + Z'],
     ['重做', 'Ctrl + Y / Ctrl + R'], ['全选 · 删除', 'Ctrl + A · Delete'],
+    ['区域截图 · 临时关闭吸附', 'S · 拖动时按 Alt'],
+    ['复制 · 剪切 · 创建副本', 'Ctrl + C / X / D'], ['加粗 · 斜体 · 下划线', 'Ctrl + B / I / U'],
+    ['下移 · 上移一层', 'Ctrl + [ / ]'], ['置底 · 置顶', 'Ctrl + Shift + [ / ]'],
+    ['复制含标注图片', 'Ctrl + Shift + C'], ['仅粘贴文字', 'Ctrl + Shift + V'],
     ['粘贴 · 上传', 'Ctrl + V · Ctrl + O'], ['退出工具 · 帮助', 'Esc · 7 / ?']
   ]) {
     const row = el('div', 'shortcut')
@@ -492,7 +600,7 @@ function help() {
   }
 }
 function hideMenu() { $('context').hidden = true }
-function menu(e: PointerEvent, objects: Item[], at: Point) {
+function menu(e: MouseEvent, objects: Item[], at: Point) {
   const box = $('context')
   box.replaceChildren()
   const add = (name: Parameters<typeof button>[0], label: string, key: string, action: () => void, disabled = false) => {
@@ -501,36 +609,69 @@ function menu(e: PointerEvent, objects: Item[], at: Point) {
     item.disabled = disabled
     box.append(item)
   }
+  function submenu(name: Parameters<typeof button>[0], label: string, key: string, fill: () => void) {
+    add(name, label, key, () => {
+      box.replaceChildren()
+      add('ChevronDown', '返回', '', () => menu(e, objects, at))
+      box.append(el('hr'))
+      fill()
+      box.hidden = false
+    })
+  }
   const obj = objects[0]
   if (!obj) {
+    if (clipboard) add('ClipboardPaste', '粘贴到这里', 'Ctrl V', () => paste(clipboard!, at))
+    add('Camera', '区域截图', 'S', () => pad.setTool('capture'))
     add('Type', '在这里添加文字', 'T', () => textInput(at))
     add('Pencil', '钢笔', 'P', () => pad.setTool('pen'))
     add('Upload', '上传文件', 'Ctrl O', () => choose('files'))
     add('Scan', '显示全部', 'F', () => pad.fit())
     add('MousePointer2', '全选', 'Ctrl A', pad.selectAll)
   } else {
+    if (!obj.parent) {
+      add('Copy', '复制', 'Ctrl C', () => copyItems(objects))
+      add('Cut', '剪切', 'Ctrl X', () => copyItems(objects, true))
+      add('Copy', '创建副本', 'Ctrl D', () => duplicate(objects))
+      if (clipboard) add('ClipboardPaste', '粘贴到这里', 'Ctrl V', () => paste(clipboard!, at))
+      box.append(el('hr'))
+    }
     if (objects.length === 1) {
       if (obj.type === 'text') {
         add('Edit', '编辑文字', 'Enter', () => textInput(undefined, obj))
-        add('Copy', '复制文字', 'Ctrl C', () => copy(obj.text, document.querySelector<HTMLElement>('.object.selected .textBody')!))
+        add('Copy', '仅复制文字', '', () => copy(obj.text, document.querySelector<HTMLElement>('.object.selected .textBody')!))
       }
       if (obj.type === 'image') {
-        add('Rotate', '右转 90°', 'Shift R', () => rotateImage(obj, 90))
-        add('Rotate', '左转 90°', 'Shift L', () => rotateImage(obj, -90))
-        add('Mirror', '水平翻转', '', () => change(obj, { mirror: !obj.mirror }))
-        if (obj.angle || obj.mirror) add('RefreshCw', '还原方向', '', () => change(obj, { angle: 0, mirror: false }))
+        add('Copy', '复制图片', '', () => imagePng(active.board!, obj, true, false))
+        add('Copy', '复制含标注图片', '⇧ Ctrl C', () => imagePng(active.board!, obj, true))
+        add('Download', '下载含标注图片', '', () => imagePng(active.board!, obj, false))
+        add('Crop', '裁剪', '', () => pad.setTool('crop', obj))
+        if (obj.crop) add('RefreshCw', '还原裁剪', '', () => change(obj, reframe(obj, null)))
+        submenu('Rotate', '旋转与翻转', '›', () => {
+          add('Rotate', '右转 90°', 'Shift R', () => rotateImage(obj, 90))
+          add('Rotate', '左转 90°', 'Shift L', () => rotateImage(obj, -90))
+          add('Mirror', '水平翻转', '', () => change(obj, { mirror: !obj.mirror }))
+          if (obj.angle || obj.mirror) add('RefreshCw', '还原方向', '', () => change(obj, { angle: 0, mirror: false }))
+        })
         add('Image', '预览图片', 'Enter', () => preview(obj))
         add('Pencil', '标注', 'P', () => focus(obj, true))
       }
       if (obj.attachment) add('Download', '下载原件', '', () => download(active.slug, obj).click())
     }
-    if (!obj.parent) add('Expand', '聚焦所选', 'Shift F', () => pad.fit(objects, 2))
+    if (!obj.parent) submenu('LayoutDashboard', '对象层级', '›', () => {
+      for (const [i, label] of ['下移一层', '上移一层', '置于底层', '置于顶层'].entries()) {
+        add('LayoutDashboard', label, (i >= 2 ? 'Ctrl Shift ' : 'Ctrl ') + (i % 2 ? ']' : '['),
+          () => commit(reorder(active.board!.objects, objects, !!(i % 2), i >= 2)))
+      }
+    })
+    if (!obj.parent && obj.type !== 'image') add('Expand', '聚焦所选', 'Shift F', () => pad.fit(objects, 2))
     add('Trash2', objects.length > 1 ? '删除 ' + objects.length + ' 项' : '删除', 'Del', () => remove(objects))
   }
-  box.append(el('hr'))
-  add('Undo', '撤销', 'Ctrl Z', () => reverse('undo'), $<HTMLButtonElement>('undo').disabled)
-  add('Redo', '重做', 'Ctrl Y', () => reverse('redo'), $<HTMLButtonElement>('redo').disabled)
-  add('Keyboard', '快捷键', '7', help)
+  if (!obj) {
+    box.append(el('hr'))
+    add('Undo', '撤销', 'Ctrl Z', () => reverse('undo'), $<HTMLButtonElement>('undo').disabled)
+    add('Redo', '重做', 'Ctrl Y', () => reverse('redo'), $<HTMLButtonElement>('redo').disabled)
+    add('Keyboard', '快捷键', '7', help)
+  }
   box.hidden = false
   box.style.left = Math.max(4, Math.min(e.clientX, innerWidth - box.offsetWidth - 6)) + 'px'
   box.style.top = Math.max(4, Math.min(e.clientY, innerHeight - box.offsetHeight - 6)) + 'px'
@@ -550,8 +691,12 @@ $('undo').onclick = () => reverse('undo')
 $('redo').onclick = () => reverse('redo')
 $('help').onclick = () => togglePanel($('help'), help)
 window.onblur = () => { pad.hold(false); hideMenu() }
-document.onkeyup = e => { if (e.code === 'Space') pad.hold(false) }
+document.onkeyup = e => {
+  if (e.code === 'Space') pad.hold(false)
+  if (e.code === 'KeyV') plainPaste = false
+}
 document.onkeydown = e => {
+  if (e.key === 'Escape' && pad.region()) { e.preventDefault(); pad.reset(); return }
   if (editor || (e.target as Element)?.closest?.('textarea,input,select,.editor') || dialogOpen() || e.altKey || e.isComposing || !active.board) return
   const key = e.key.toLowerCase()
   const mod = e.ctrlKey || e.metaKey
@@ -562,14 +707,39 @@ document.onkeydown = e => {
     reverse(key !== 'z' || e.shiftKey ? 'redo' : 'undo')
     return
   }
+  if (mod && key === 'v') {
+    plainPaste = e.shiftKey
+    return
+  }
   if (mod && key === 'o') { e.preventDefault(); choose('files'); return }
   if (recent) return
   const items = pad.chosen(), obj = items[0]
   if (mod && key === 'a') { e.preventDefault(); pad.selectAll(); return }
-  if (mod && key === 'c' && items.length === 1 && obj.type === 'text' && !getSelection()?.toString()) {
-    e.preventDefault()
-    copy(obj.text, document.querySelector<HTMLElement>('.object.selected .textBody')!)
-    return
+  if (pad.region() && key === 'enter') { e.preventDefault(); pad.region()?.submit(); return }
+  if (mod && obj && !obj.parent && !pad.busy()) {
+    if (key === 'c' && e.shiftKey && items.length === 1 && obj.type === 'image') {
+      e.preventDefault()
+      imagePng(active.board, obj, true)
+      return
+    }
+    if (['c', 'x'].includes(key) && !getSelection()?.toString()) {
+      e.preventDefault()
+      copyItems(items, key === 'x')
+      return
+    }
+    if (key === 'd') { e.preventDefault(); duplicate(items); return }
+    if (['BracketLeft', 'BracketRight'].includes(e.code)) {
+      e.preventDefault()
+      commit(reorder(active.board.objects, items, e.code === 'BracketRight', e.shiftKey))
+      return
+    }
+    const text = items.find(o => o.type === 'text')
+    if (text && ['b', 'i', 'u'].includes(key)) {
+      e.preventDefault()
+      const field = key === 'b' ? 'bold' : key === 'i' ? 'italic' : 'underline'
+      format(items, { [field]: !text[field] })
+      return
+    }
   }
   if (mod) return
   if (key === 'escape') { pad.reset(); getSelection()?.removeAllRanges(); return }

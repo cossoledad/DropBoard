@@ -35,3 +35,24 @@ export function resized(box: OrientedBox, delta: Point): Box {
   const y = box.y + (box.h - h + diag.y * (ratio - 1)) / 2
   return { x, y, w, h }
 }
+
+export const full = { x: 0, y: 0, w: 1, h: 1 }
+
+export function envelope(items: OrientedBox[]): Box {
+  const boxes = items.map(bounds)
+  const x = Math.min(...boxes.map(b => b.x)), y = Math.min(...boxes.map(b => b.y))
+  return { x, y, w: Math.max(...boxes.map(b => b.x + b.w)) - x, h: Math.max(...boxes.map(b => b.y + b.h)) - y }
+}
+
+// Crop fractions always refer to the original, before rotation or reflection.
+export function reframe(obj: OrientedBox & { crop?: Box | null }, crop: Box | null) {
+  const old = obj.crop ?? full, next = crop ?? full
+  const width = obj.w / old.w, height = obj.h / old.h
+  const scale = Math.min(1, 10000 / (width * next.w), 10000 / (height * next.h))
+  const w = width * next.w * scale, h = height * next.h * scale
+  const delta = rotate({
+    x: (next.x - old.x + (next.w - old.w) / 2) * width * (obj.mirror ? -1 : 1),
+    y: (next.y - old.y + (next.h - old.h) / 2) * height
+  }, obj.angle)
+  return { x: obj.x + (obj.w - w) / 2 + delta.x, y: obj.y + (obj.h - h) / 2 + delta.y, w, h, crop }
+}

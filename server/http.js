@@ -59,7 +59,7 @@ export function app(config, assets = {}) {
         return send({ slug: store.create(slug, temporary === true) }, 201)
       }
 
-      const route = path.match(/^\/api\/boards\/([\w-]{1,64})(?:\/(objects|uploads|attachments|history|batch)(?:\/([\w-]+)(\/preview)?)?)?$/)
+      const route = path.match(/^\/api\/boards\/([\w-]{1,64})(?:\/(objects|uploads|attachments|history|batch|capture|paste)(?:\/([\w-]+)(\/preview)?)?)?$/)
       check(route, '地址不存在', 404)
       const [, slug, group, id, preview] = route
       const liveBoard = () => {
@@ -94,6 +94,11 @@ export function app(config, assets = {}) {
         const obj = upload(parse(headers['x-geometry']), name, data)
         liveBoard()
         return send(store.add(slug, headers['x-operation'], obj, data), 201)
+      }
+      if (method === 'POST' && !id && (group === 'capture' || group === 'paste')) {
+        const input = await json()
+        liveBoard()
+        return send(group === 'capture' ? store.capture(slug, input) : store.paste(slug, input))
       }
       if (method === 'POST' && !id && (group === 'history' || group === 'batch')) {
         const input = await json()

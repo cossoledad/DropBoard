@@ -149,7 +149,69 @@ export function openStore(config) {
     return token
   }
 
-  function batch(slug, changes, token) {
+  // Keep clipboard snapshots separate from undo tokens, under the same memory limit.
+  // Only the server builds rows for restoration. A client supplies ids and revisions.
+  function capture(slug, input) {
+    const { items, cut, op } = input
+    const key = 'cut:' + slug + ':' + op
+    if (cut) {
+      check(typeof op === 'string' && /^[a-f0-9]{32}$/.test(op))
+      const previous = history.get(key)
+      if (previous) return previous.replay
+    }
+    check(find(slug) && Array.isArray(items) && items.length && items.length <= 1000)
+    const ids = new Set()
+    let total = 0
+    const actions = items.map(item => {
+      check(typeof item?.id === 'string' && !ids.has(item.id))
+      ids.add(item.id)
+      const root = row(slug, item.id)
+      check(!root.parent && root.revision === item.revision, '对象已变化，请重新选择', 409)
+      const rows = [root, ...all('SELECT * FROM objects WHERE board=? AND parent=? ORDER BY created,rowid', slug, root.id)]
+      total += rows.reduce((n, r) => n + r.data.length * 2 + 128, 0)
+      if (root.attachment) total += JSON.parse(root.data).bytes
+      check(total <= maxBytes / 2, '内容太大，请分批复制', 413)
+      return { id: root.id, rows, bytes: root.attachment ? readFileSync(join(files, root.attachment)) : undefined }
+    })
+    const result = cut ? batch(slug, items.map(({ id, revision }) => ({ id, revision, remove: true }))) : {}
+    const token = remember(slug, actions)
+    history.get(token).clip = true
+    const reply = { ...result, token }
+    if (cut) remember(slug, [], key, reply)
+    return reply
+  }
+  function paste(slug, { source, token, dx, dy, op }) {
+    check(typeof op === 'string' && /^[a-f0-9]{32}$/.test(op) && Number.isFinite(dx) && Number.isFinite(dy))
+    check(find(slug), '板已失效', 404)
+    const key = 'paste:' + slug + ':' + op
+    const replay = history.get(key)
+    if (replay) return replay.replay
+    const clip = history.get(token)
+    check(clip?.clip && clip.slug === source && find(source), '剪贴板已失效', 409)
+    const created = Date.now()
+    const changes = clip.actions.map(({ rows, bytes }, index) => {
+      const id = randomUUID()
+      const copies = rows.map((r, i) => {
+        const obj = JSON.parse(r.data)
+        const attachment = r.attachment ? randomUUID() : null
+        if (i) obj.parent = id
+        else {
+          Object.assign(obj, geometry({ x: obj.x + dx, y: obj.y + dy }, obj))
+          obj.level = created * 1024 + index
+          if (attachment) obj.attachment = attachment
+        }
+        const data = JSON.stringify(obj)
+        const cost = Buffer.byteLength(data) + (attachment ? bytes.length : 0) + 256
+        return { id: i ? randomUUID() : id, parent: i ? id : null, attachment, data, cost, created }
+      })
+      return { id, rows: copies, bytes }
+    })
+    const reply = { ...batch(slug, changes, null, true), ids: changes.map(c => c.id) }
+    remember(slug, [], key, reply)
+    return reply
+  }
+
+  function batch(slug, changes, token, pasting = false) {
     check(Array.isArray(changes) && changes.length && changes.length <= 1000)
     const garbage = [], written = []
     const conflict = '内容已变更，无法执行此操作'
@@ -162,7 +224,7 @@ export function openStore(config) {
         const result = []
         for (const a of changes) {
           check(a && typeof a.id === 'string')
-          if (token && a.rows) {
+          if ((token || pasting) && a.rows) {
             const root = a.rows[0]
             check(!get('SELECT id FROM objects WHERE id=?', root.id), conflict, 409)
             if (root.parent) row(slug, root.parent)
@@ -230,7 +292,7 @@ export function openStore(config) {
   }
   function reverse(slug, token) {
     const entry = history.get(token)
-    check(entry?.slug === slug, '历史记录已失效', 409)
+    check(entry?.slug === slug && !entry.clip && !token.includes(':'), '历史记录已失效', 409)
     return entry.replay || batch(slug, entry.actions, token)
   }
   function attachment(slug, id) {
@@ -251,5 +313,5 @@ export function openStore(config) {
     if (/^[a-f0-9-]{36}(\.part)?$/.test(name) && !get('SELECT id FROM attachments WHERE id=?', name)) discard(name)
   }
   if (!find('desk')) create('desk')
-  return { create, find, expired, batch, reverse, snapshot, add, change, attachment, cleanup, close: () => db.close() }
+  return { create, find, expired, batch, capture, paste, reverse, snapshot, add, change, attachment, cleanup, close: () => db.close() }
 }
