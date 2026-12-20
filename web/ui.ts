@@ -1,17 +1,6 @@
-import {
-  createElement, ChevronDown, CloudCheck, RefreshCw, QrCode, LayoutDashboard, List,
-  Upload, Type, MousePointer2, Hand, Pencil, Paperclip, Trash2, Minus, Plus, Scan,
-  X, FileText, Copy, Download, Image, Move, Expand, Clock3, ArrowRight, Loader,
-  TriangleAlert, ClipboardPaste, Folder, CloudOff, LockKeyhole
-} from 'lucide'
-
-const icons = { ChevronDown, CloudCheck, RefreshCw, QrCode, LayoutDashboard, List,
-  Upload, Type, MousePointer2, Hand, Pencil, Paperclip, Trash2, Minus, Plus, Scan,
-  X, FileText, Copy, Download, Image, Move, Expand, Clock3, ArrowRight, Loader,
-  TriangleAlert, ClipboardPaste, Folder, CloudOff, LockKeyhole }
-
-type Icon = keyof typeof icons
-export const icon = (name: Icon) => createElement(icons[name], { 'aria-hidden': 'true' })
+import { icon, type Icon } from './icons'
+import { trace, type Mark, type Brush } from './pen'
+export { icon }
 export const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') {
   const node = document.createElement(tag)
@@ -93,11 +82,11 @@ export type Box = { x: number; y: number; w: number; h: number }
 export type Item = Box & {
   id: string; type: 'image' | 'file' | 'stroke' | 'text'; created: number; revision: number
   name: string; bytes: number; text: string; attachment: string
-  parent?: string; points: number[][]; color: string; size: number; baseW: number; baseH: number
+  parent?: string; brush?: Brush; points: number[][]; color: string; size: number; baseW: number; baseH: number
 }
 export type Board = {
   slug: string; created: number; version: number; objects: Item[]; used: number; quota: number; fileLimit: number
-  expires: number | null; share: string | null; owner: boolean; hosts: string[]; serverTime: number
+  expires: number | null; hosts: string[]; serverTime: number
 }
 
 export const pathFor = (slug: string) => '/api/boards/' + slug
@@ -125,11 +114,14 @@ export function layer() {
   svg.setAttribute('class', 'ink')
   return svg
 }
-export function ink(obj: Pick<Item, 'points'|'color'|'size'>, id?: string) {
+export function ink(obj: Mark, id?: string) {
   const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
-  path.setAttribute('d', 'M' + obj.points.join(' L') + ' l0.01 0')
-  path.setAttribute('stroke', obj.color)
-  path.setAttribute('stroke-width', String(obj.size))
+  path.setAttribute('d', trace(obj))
+  if (obj.brush === 'pen') path.setAttribute('fill', obj.color)
+  else {
+    path.setAttribute('stroke', obj.color)
+    path.setAttribute('stroke-width', String(obj.size))
+  }
   if (id) path.dataset.id = id
   return path
 }
@@ -171,7 +163,7 @@ export class Failure extends Error {
 export async function api<T = { slug: string }>(path: string, method = 'GET', data?: unknown,
   headers: Record<string, string> = {}, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, {
-    method, headers: { 'X-DropBoard': '1', ...headers }, signal, cache: 'no-store',
+    method, headers, signal, cache: 'no-store',
     body: JSON.stringify(data)
   })
   const result = await res.json()
@@ -182,17 +174,17 @@ export function operation() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), v => v.toString(16).padStart(2, '0')).join('')
 }
 
+export type Result = { id: string; undo: string | null }
 export function sendFile(path: string, file: File, headers: Record<string, string>, progress: (n: number) => void) {
-  return new Promise<void>((resolve, reject) => {
+  return new Promise<Result>((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open('POST', path)
     xhr.responseType = 'json'
     xhr.timeout = 120000
-    xhr.setRequestHeader('X-DropBoard', '1')
     for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value)
     xhr.upload.onprogress = e => { if (e.lengthComputable && e.total) progress(Math.round(100 * e.loaded / e.total)) }
     xhr.onload = () => {
-      if (xhr.status === 201 && xhr.response?.id) resolve()
+      if (xhr.status === 201 && xhr.response?.id) resolve(xhr.response)
       else reject(new Failure(xhr.response?.error || '上传未确认，请重试', xhr.status))
     }
     xhr.onerror = xhr.onabort = xhr.ontimeout = () => reject(new Error('上传中断'))

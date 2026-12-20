@@ -26,39 +26,48 @@
 <main>
   <div id="viewport">
     <div id="world"></div>
+    <div id="marquee" hidden></div><div id="nib" hidden></div>
   </div>
   <section id="list" hidden></section>
   <div id="empty" hidden>
-    <svg class="drawing" viewBox="0 0 190 132" fill="none" aria-hidden="true">
-      <ellipse cx="97" cy="115" rx="66" ry="6" fill="#e8e7f6" opacity=".6"/>
-      <g transform="rotate(-12 74 63)" stroke-linecap="round">
-        <rect x="39" y="17" width="73" height="89" rx="10" fill="white" stroke="#b1a9f5" stroke-width="2"/>
-        <path d="M53 35h27" stroke="#8677ef" stroke-width="5"/>
-        <path d="M53 49h44M53 60h37M53 71h30" stroke="#d8d4f9" stroke-width="4"/>
-      </g>
-      <g transform="rotate(9 115 80)">
-        <rect x="74" y="46" width="84" height="65" rx="11" fill="#f7f6ff" stroke="#8c7df2" stroke-width="2"/>
-        <rect x="81" y="53" width="70" height="51" rx="6" fill="#e2dfff"/>
-        <circle cx="97" cy="67" r="6" fill="#ffbd69"/>
-        <path d="M81 95l15-13q4-3 8 0l23 22H87q-6 0-6-6z" fill="#ab9ff5"/>
-        <path d="M99 104l26-32q4-5 9 0l17 19v7q0 6-6 6z" fill="#7968ea"/>
-      </g>
-      <path d="M136 17v16m-8-8h16M20 66v10m-5-5h10" stroke="#998af6" stroke-linecap="round" stroke-width="3"/>
-      <circle cx="172" cy="52" r="3.5" fill="#ffbd69"/>
+    <svg class="drawing" viewBox="0 0 128 76" fill="none" shape-rendering="crispEdges" aria-hidden="true">
+      <path fill="#dad3b9" d="M14 62h97v2h8v2H10v-2h4z"/>
+      <path fill="#514738" d="M20 10h49v3h3v49H17V13h3z"/>
+      <path fill="#e9cc92" d="M20 12h48v3h2v44H19V15h1z"/>
+      <path fill="#fff7e1" d="M22 14h45v43H22z"/>
+      <path fill="#be5c3e" d="M25 18h15v3H25z"/><path fill="#baa882" d="M25 25h32v2H25zM25 31h24v2H25zM25 37h12v2H25z"/>
+      <path fill="#393e32" d="M34 22h57v42H34z"/>
+      <path fill="#fff8e2" d="M36 24h53v38H36z"/>
+      <path fill="#acd0c5" d="M39 27h47v29H39z"/>
+      <path fill="#fff8e2" d="M42 34h4v-2h5v2h4v2H42zM62 39h5v-2h6v2h3v2H62z"/>
+      <path fill="#f8b353" d="M73 30h7v2h2v6h-2v2h-7v-2h-2v-6h2z"/>
+      <path fill="#6b9480" d="M39 47h4v-3h3v-3h4v-4h4v-2h4v3h3v3h3v3h3v3h4v3h5v6H39z"/>
+      <path fill="#f9f5da" d="M49 41h1v-4h4v-2h4v3h3v3h2v2h-6v-3h-4v2h-4z"/>
+      <path fill="#315448" d="M39 47h6v2h6v2h9v-3h5v-3h6v-2h6v-2h4v-3h5v18H39z"/>
+      <path fill="#c5ab77" d="M57 58h12v2H57z"/>
+      <image href="/mark.svg" x="78" y="19" width="48" height="48"/>
+      <path fill="#bd7537" d="M8 32h2v4h4v2h-4v4H8v-4H4v-2h4zM88 7h2v4h4v2h-4v4h-2v-4h-4v-2h4zM111 10h2v2h-2zM19 52h3v3h-3z"/>
     </svg>
-    <h1>把内容放到这里</h1>
+    <h1>从一张白纸开始</h1>
     <p id="hint"></p>
     <div class="emptyActions"><button id="addText"><i data-i="Type"></i>添加文字</button><button id="pick"><i data-i="Upload"></i>上传文件</button></div>
   </div>
   <div class="dock" id="tools">
-    <button data-tool="select" title="选择 (V)" aria-label="选择"><i data-i="MousePointer2"></i></button>
-    <button data-tool="hand" title="平移 (H)" aria-label="平移"><i data-i="Hand"></i></button>
+    <button data-tool="hand" title="平移 (1 / H)" aria-label="平移"><i data-i="Hand"></i><kbd>1</kbd></button>
+    <button data-tool="select" title="选择 (2 / V)" aria-label="选择"><i data-i="MousePointer2"></i><kbd>2</kbd></button>
+    <button data-tool="rect" title="矩形 (3 / R)" aria-label="矩形"><i data-i="Rect"></i><kbd>3</kbd></button>
+    <button data-tool="pen" title="钢笔 (4 / P)" aria-label="钢笔"><i data-i="Pencil"></i><kbd>4</kbd></button>
+    <button data-tool="text" title="文字 (5 / T)" aria-label="文字"><i data-i="Type"></i><kbd>5</kbd></button>
+    <button data-tool="arrow" title="箭头 (6 / A)" aria-label="箭头"><i data-i="Arrow"></i><kbd>6</kbd></button>
+    <button data-tool="erase" title="擦除笔迹 (E)" aria-label="擦除笔迹"><i data-i="Erase"></i><kbd>E</kbd></button>
     <b></b>
-    <button data-tool="pen" title="画笔 (P)" aria-label="画笔"><i data-i="Pencil"></i></button>
-    <button data-tool="text" title="添加文字 (T)" aria-label="添加文字"><i data-i="Type"></i></button>
     <button id="upload" title="上传文件" aria-label="上传文件"><i data-i="Paperclip"></i></button>
-    <b></b>
     <button id="remove" title="删除选中对象 (Delete)" aria-label="删除选中对象" disabled><i data-i="Trash2"></i></button>
+  </div>
+  <div id="history" class="dock">
+    <button id="undo" title="撤销 (Ctrl+Z)" aria-label="撤销" disabled><i data-i="Undo"></i></button>
+    <button id="redo" title="重做 (Ctrl+Shift+Z)" aria-label="重做" disabled><i data-i="Redo"></i></button>
+    <b></b><button id="help" title="快捷键 (7)" aria-label="快捷键"><i data-i="Keyboard"></i></button>
   </div>
   <div id="penOptions" class="dock" hidden></div>
   <div class="dock" id="zoom">
@@ -72,6 +81,7 @@
   <div id="drop" hidden>松开以添加到当前板</div>
   <div id="toast" role="status" hidden></div>
 </main>
+<div id="context" role="menu" hidden></div>
 <dialog id="modal"><div id="panel"></div></dialog>
 <input type="file" id="files" multiple hidden>
 <input type="file" id="photos" accept="image/*" multiple hidden>

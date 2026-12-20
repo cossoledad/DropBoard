@@ -1,7 +1,6 @@
 import { createServer } from 'node:http'
-import { createHmac } from 'node:crypto'
 import { networkInterfaces } from 'node:os'
-import { check, matches, newObject, Problem, upload, validSlug } from './board.js'
+import { check, newObject, Problem, upload } from './board.js'
 import { openStore } from './storage.js'
 
 function parse(value) {
@@ -26,7 +25,6 @@ async function read(req, limit) {
 
 export function app(config, assets = {}) {
   const store = openStore(config)
-  const ownerCookie = createHmac('sha256', store.key).update('dropboard/device').digest('base64url')
   const sweep = setInterval(store.cleanup, 60000)
   sweep.unref()
   const server = createServer(async (req, res) => {
@@ -35,8 +33,6 @@ export function app(config, assets = {}) {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
       res.end(JSON.stringify(data))
     }
-    const cookie = (name, value, age) => res.setHeader('Set-Cookie',
-      name + '=' + value + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + age)
     res.setHeader('Cache-Control', 'private, no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Referrer-Policy', 'no-referrer')
@@ -55,47 +51,30 @@ export function app(config, assets = {}) {
         return res.end(asset.body)
       }
       if (method !== 'GET') {
-        check(headers['x-dropboard'] === '1' && (!headers.origin || headers.origin === 'http://' + headers.host), '请求来源无效', 403)
+        check(!headers.origin || headers.origin === 'http://' + headers.host, '请求来源无效', 403)
       }
       const json = async () => parse((await read(req, 512 * 1024)).toString())
-      const cookies = new Map((headers.cookie || '').split(/; */).map(c => c.split('=')))
-      const owner = matches(cookies.get('db_device'), ownerCookie)
-
-      if (path === '/api/auth' && method === 'POST') {
-        const { key, slug, share } = await json()
-        if (typeof key === 'string') {
-          check(matches(key, store.key), '访问密钥错误', 401)
-          cookie('db_device', ownerCookie, 31536000)
-        } else {
-          check(validSlug(slug) && typeof share === 'string')
-          const b = store.find(slug)
-          check(matches(share, b?.share), '临时链接无效或已过期', 404)
-          cookie('db_' + slug, share, Math.ceil((b.expires - Date.now()) / 1000))
-        }
-        return send({ ok: true })
-      }
       if (path === '/api/boards' && method === 'POST') {
-        check(owner, '请先验证设备', 401)
         const { slug, temporary } = await json()
         return send({ slug: store.create(slug, temporary === true) }, 201)
       }
 
-      const route = path.match(/^\/api\/boards\/([\w-]{1,64})(?:\/(objects|uploads|attachments)(?:\/([\w-]+)(\/preview)?)?)?$/)
+      const route = path.match(/^\/api\/boards\/([\w-]{1,64})(?:\/(objects|uploads|attachments|history|batch)(?:\/([\w-]+)(\/preview)?)?)?$/)
       check(route, '地址不存在', 404)
       const [, slug, group, id, preview] = route
-      const authorize = () => {
+      const liveBoard = () => {
         const board = store.find(slug)
-        check(owner || matches(cookies.get('db_' + slug), board?.share), '请先验证设备', 401)
-        check(board, '板不存在或已过期', 404)
+        if (!board) check(!store.expired(slug), '临时板已过期', 410)
+        check(board, '板不存在', 404)
         return board
       }
-      const board = authorize()
+      const board = liveBoard()
       if (method === 'GET' && !group) {
         const local = ['localhost', '127.0.0.1', '[::1]'].includes(new URL('http://' + headers.host).hostname)
         const hosts = local && config.lan ? Object.values(networkInterfaces()).flat()
           .filter(i => i.family === 'IPv4' && !i.internal && /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(i.address))
           .map(i => i.address) : []
-        return send({ ...store.snapshot(board), owner, hosts, serverTime: Date.now() })
+        return send({ ...store.snapshot(board), hosts, serverTime: Date.now() })
       }
       if (method === 'GET' && group === 'attachments' && id) {
         const a = store.attachment(slug, id)
@@ -113,12 +92,17 @@ export function app(config, assets = {}) {
         try { name = decodeURIComponent(headers['x-file-name'] || '') } catch { throw new Problem(400, '文件名无效') }
         const data = await read(req, config.fileBytes)
         const obj = upload(parse(headers['x-geometry']), name, data)
-        authorize()
+        liveBoard()
         return send(store.add(slug, headers['x-operation'], obj, data), 201)
+      }
+      if (method === 'POST' && !id && (group === 'history' || group === 'batch')) {
+        const input = await json()
+        liveBoard()
+        return send(group === 'history' ? store.reverse(slug, input.token) : store.batch(slug, input.changes))
       }
       if (group === 'objects' && !preview) {
         const input = await json()
-        authorize()
+        liveBoard()
         if (method === 'POST' && !id) return send(store.add(slug, headers['x-operation'], newObject(input)), 201)
         if (id && ['PATCH', 'DELETE'].includes(method)) return send(store.change(slug, id, input, method === 'DELETE'))
       }
@@ -129,5 +113,5 @@ export function app(config, assets = {}) {
     }
   })
   server.on('close', () => { clearInterval(sweep); store.close() })
-  return { server, key: store.key }
+  return { server }
 }

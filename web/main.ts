@@ -2,24 +2,28 @@ import QRCode from 'qrcode'
 import { canvas } from './canvas'
 import {
   $, api, button, close, copy, dialogOpen, download, el, Failure, fileLabel, formatSize,
-  icon, modal, operation, pathFor, picture, pruneImages, sendFile, toast, type Board, type Box, type Item
+  icon, modal, operation, pathFor, picture, pruneImages, sendFile, toast, type Board, type Box, type Item, type Result
 } from './ui'
 
 type Session = {
   slug: string; board?: Board; reading?: AbortController; expiry?: number
+  undo: string[]; redo: string[]; queued: Side[]
   jobs: Set<HTMLElement>; reserved: Box[]; offline?: boolean; fit?: boolean
 }
 const mobile = matchMedia('(max-width: 700px), (pointer: coarse)')
 let recent = mobile.matches
 let active: Session
 const pad = canvas({
-  text: at => textInput(at), preview, remove,
+  text: at => textInput(at), preview, remove, menu, shift, edit: obj => textInput(undefined, obj),
   move: (obj, to) => change(obj, to),
   stroke: mark => create(mark)
 })
 function status() {
   const { jobs, board, offline } = active
   const failed = Array.from(jobs).some(j => j.classList.contains('failed'))
+  for (const side of ['undo', 'redo'] as const) {
+    $<HTMLButtonElement>(side).disabled = !board || !!jobs.size || !active[side].length
+  }
   const state = $('status')
   state.className = failed || offline ? 'warning' : ''
   state.replaceChildren(icon(failed ? 'TriangleAlert' : jobs.size ? 'Loader' : offline ? 'CloudOff' : board ? 'CloudCheck' : 'Loader'),
@@ -74,7 +78,7 @@ function renderList(board: Board) {
       row.append(el('strong', '', '自由笔迹'))
       tools.append(button('Scan', '在画布查看', () => focus(obj), true))
     }
-    tools.append(button('Trash2', '删除', () => remove(obj)))
+    tools.append(button('Trash2', '删除', () => remove([obj])))
     row.append(tools)
     list.append(row)
   }
@@ -99,41 +103,22 @@ function navigate(slug: string, push = true) {
     clearTimeout(active.expiry)
   }
   if (push) history.pushState(null, '', '/b/' + slug)
-  const session: Session = { slug, jobs: new Set(), reserved: [] }
+  const session: Session = { slug, undo: [], redo: [], queued: [], jobs: new Set(), reserved: [] }
   active = session
+  hideMenu()
   close()
   $('tasks').replaceChildren()
   $('drop').hidden = $('toast').hidden = true
   $('slug').textContent = slug
   document.title = slug + ' · DropBoard'
   show(mobile.matches)
-  const hash = new URLSearchParams(location.hash.slice(1))
-  const share = hash.get('share')
   if (location.hash) history.replaceState(null, '', location.pathname)
-  if (share) {
-    api('/api/auth', 'POST', { slug, share }).then(() => sync(session)).catch(() => {
-      if (session === active) unavailable('临时链接无效或已过期')
-    })
-  } else sync(session)
+  sync(session)
 }
-function unavailable(msg: string, offerCreate = false) {
-  const session = active
+function unavailable(msg: string) {
   active.board = undefined
   render()
   const panel = modal(msg, '', false)
-  if (offerCreate) {
-    panel.append(button('Plus', '创建常用板 ' + session.slug, async () => {
-      try {
-        await api('/api/boards', 'POST', { slug: session.slug })
-      } catch (err) {
-        if (!(err instanceof Failure && err.status === 409)) {
-          if (session === active) panel.append(el('p', 'note', '创建失败，请检查网络。'))
-          return
-        }
-      }
-      if (session === active) navigate(session.slug, false)
-    }, true))
-  }
   panel.append(button('ArrowRight', '打开 desk', () => navigate('desk'), true))
 }
 async function sync(session = active) {
@@ -162,13 +147,16 @@ async function sync(session = active) {
     else status()
   } catch (err) {
     if (active !== session || controller.signal.aborted) return
-    if (err instanceof Failure && err.status === 401) {
-      if (session.board?.expires) return unavailable('临时板已过期')
-      session.board = undefined
-      render()
-      login(session)
-    } else if (err instanceof Failure && err.status === 404) {
-      unavailable('板不存在或已过期', !session.board)
+    if (err instanceof Failure && err.status === 410) {
+      unavailable('临时板已过期')
+    } else if (err instanceof Failure && err.status === 404 && !session.board) {
+      try {
+        await api('/api/boards', 'POST', { slug: session.slug }, {}, controller.signal)
+      } catch (createError) {
+        if (controller.signal.aborted || session !== active) return
+        if (!(createError instanceof Failure && createError.status === 409)) return unavailable('无法创建此板')
+      }
+      sync(session)
     } else {
       session.offline = true
       status()
@@ -176,37 +164,22 @@ async function sync(session = active) {
     }
   }
 }
-function login(session: Session) {
-  const panel = modal('', 'login', false)
-  const mark = el('img')
-  mark.src = '/mark.svg'
-  const form = el('form')
-  const key = el('input')
-  key.type = 'password'
-  key.placeholder = '设备访问密钥'
-  key.autocomplete = 'current-password'
-  key.required = true
-  const submit = el('button', 'primary', '打开白板')
-  submit.append(icon('ArrowRight'))
-  const note = el('p', 'note', '首次打开，请输入服务启动时显示的密钥。')
-  form.append(key, submit)
-  panel.append(mark, el('h1', '', 'DropBoard'), note, form)
-  key.focus()
-  form.onsubmit = async e => {
-    e.preventDefault()
-    try {
-      await api('/api/auth', 'POST', { key: key.value.trim() })
-      if (session !== active) return
-      close()
-      sync(session)
-    } catch {
-      note.textContent = '验证失败，请检查密钥和连接。'
-      key.select()
-    }
+type Side = 'undo' | 'redo'
+function reverse(side: Side) {
+  const session = active
+  if (pad.busy()) return
+  if (session.jobs.size) {
+    if ([...session.jobs].some(job => job.classList.contains('failed'))) return
+    if (session.queued.length < 100) session.queued.push(side)
+    return
   }
+  const token = session[side].at(-1)
+  if (!token) { session.queued.length = 0; return }
+  task(session, side === 'undo' ? '撤销中' : '重做中',
+    () => api<Result>(pathFor(session.slug) + '/history', 'POST', { token }), false, undefined, side)
 }
 
-function task(session: Session, label: string, work: (progress: (n: number) => void) => Promise<unknown>, refit = false, box?: Box) {
+function task(session: Session, label: string, work: (progress: (n: number) => void) => Promise<Result>, refit = false, box?: Box, side?: Side) {
   const row = el('div', 'job')
   $('tasks').append(row)
   session.jobs.add(row)
@@ -224,14 +197,29 @@ function task(session: Session, label: string, work: (progress: (n: number) => v
     status()
     $('empty').hidden = true
     try {
-      await work(percent => { detail.textContent = percent === 100 ? '等待保存确认' : percent + '% · ' + label })
+      const result = await work(percent => { detail.textContent = percent === 100 ? '等待保存确认' : percent + '% · ' + label })
       if (session !== active) return
-      done()
+      if (side) session[side].pop()
+      else session.redo.length = 0
+      const stack = side === 'undo' ? session.redo : session.undo
+      if (result.undo) {
+        stack.push(result.undo)
+        if (stack.length > 100) stack.shift()
+      } else toast('已保存，此操作无法撤销')
       if (refit) session.fit = true
       await sync(session)
+      if (session !== active) return
+      done()
+      if (!session.jobs.size) {
+        if (session.board?.objects.length === 0) $('empty').hidden = false
+        const next = session.queued.shift()
+        if (next) reverse(next)
+      }
     } catch (err) {
       if (session !== active) return
-      if (err instanceof Failure && [401, 404, 409].includes(err.status)) {
+      session.queued.length = 0
+      if (err instanceof Failure && [404, 409, 410].includes(err.status)) {
+        if (side) session[side].pop()
         done()
         toast(err.message)
         await sync(session)
@@ -248,36 +236,52 @@ function task(session: Session, label: string, work: (progress: (n: number) => v
 }
 function create(obj: object, box?: Box) {
   const session = active, op = operation()
-  task(session, '保存中', () => api(pathFor(session.slug) + '/objects', 'POST', obj, { 'X-Operation': op }), !!box, box)
+  task(session, '保存中', () => api<Result>(pathFor(session.slug) + '/objects', 'POST', obj, { 'X-Operation': op }), !!box, box)
 }
-function change(obj: Item, pos?: Point | Box) {
+function change(obj: Item, pos: Point | Box | { text: string; h: number }) {
   const session = active
-  task(session, pos ? '移动中' : '删除中', () => api(pathFor(session.slug) + '/objects/' + obj.id,
-    pos ? 'PATCH' : 'DELETE', { ...pos, revision: obj.revision }))
+  task(session, '保存中', () => api<Result>(pathFor(session.slug) + '/objects/' + obj.id,
+    'PATCH', { ...pos, revision: obj.revision }))
 }
-function remove(obj: Item) {
-  if (obj.type === 'stroke') return change(obj)
-  const panel = modal('删除此内容？')
-  const confirm = button('Trash2', '确认删除', () => { close(); change(obj) }, true)
+function batch(objects: Item[], delta?: Point) {
+  const session = active
+  const changes = objects.map(({ id, revision, x, y }) => ({
+    id, revision, ...(delta ? { x: x + delta.x, y: y + delta.y } : { remove: true })
+  }))
+  task(session, '保存中', () => api<Result>(pathFor(session.slug) + '/batch', 'POST', { changes }))
+}
+function shift(objects: Item[], dx: number, dy: number) {
+  batch(objects, { x: dx, y: dy })
+}
+function remove(objects: Item[]) {
+  if (objects.every(o => o.type === 'stroke')) return batch(objects)
+  const panel = modal(objects.length > 1 ? '删除 ' + objects.length + ' 项？' : '删除此内容？')
+  const confirm = button('Trash2', '确认删除', () => { close(); batch(objects) }, true)
   confirm.className = 'danger'
-  panel.append(el('p', 'note', obj.type === 'image' ? '原图及其标注将一起删除。' : '删除后，所有设备都将无法取回。'), confirm)
+  panel.append(el('p', 'note', '所有设备将同步删除，图片的标注也会一起移除。'), confirm)
 }
 type Point = { x: number; y: number }
+function textHeight(text: string) {
+  const lines = text.split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 17)), 0)
+  return Math.min(340, 38 + lines * 24)
+}
 function textItem(text: string, at?: Point) {
   if (!text.trim() || !active.board) return
-  const lines = text.split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 17)), 0)
-  const box = pad.place(310, Math.min(340, 38 + lines * 24), at, active.reserved)
+  const box = pad.place(310, textHeight(text), at, active.reserved)
   create({ ...box, text, type: 'text' }, box)
 }
-function textInput(at?: Point) {
-  const panel = modal('添加文字')
+function textInput(at?: Point, obj?: Item) {
+  const panel = modal(obj ? '编辑文字' : '添加文字')
   const field = el('textarea')
   field.placeholder = '在这里粘贴或输入文字…'
   field.maxLength = 50000
-  const send = button('ArrowRight', '添加到白板', () => {
+  if (obj) field.value = obj.text
+  const send = button('ArrowRight', obj ? '保存修改' : '添加到白板', () => {
     if (!field.value.trim()) return field.focus()
     close()
-    textItem(field.value, at)
+    if (obj) {
+      if (obj.text !== field.value) change(obj, { text: field.value, h: textHeight(field.value) })
+    } else textItem(field.value, at)
   }, true)
   send.className = 'primary'
   field.onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send.click() }
@@ -316,10 +320,6 @@ function boardPicker() {
   const panel = modal('切换白板')
   panel.append(el('p', 'note', formatSize(board.used) + ' / ' + formatSize(board.quota) +
     (board.expires ? ' · ' + new Date(board.expires).toLocaleString() + ' 到期' : ' · 长期保留')))
-  if (!board.owner) {
-    panel.append(button('LockKeyhole', '验证设备', () => login(active), true))
-    return
-  }
   const form = el('form', 'inline')
   const name = el('input')
   name.placeholder = '输入板名，如 desk'
@@ -356,13 +356,12 @@ function share() {
   const update = () => {
     const link = new URL(location.href)
     link.hostname = host.value
-    if (b.share) link.hash = 'share=' + b.share
     url.value = link.href
     QRCode.toCanvas(qr, link.href, { width: 216, margin: 2, color: { dark: '#201f30' } })
   }
   host.onchange = update
   update()
-  const note = el('p', 'note', b.expires ? '持有链接即可读写此板，' + new Date(b.expires).toLocaleString() + ' 到期。' : '首次打开需输入设备密钥。')
+  const note = el('p', 'note', b.expires ? '持有链接即可读写此板，' + new Date(b.expires).toLocaleString() + ' 到期。' : '同一网络中，知道板地址的人均可读写。')
   const bar = el('div', 'inline')
   bar.append(url, button('Copy', '复制链接', () => copy(url.value, url)))
   panel.append(qr, note)
@@ -404,12 +403,128 @@ document.ondrop = e => {
   $('drop').hidden = true
   if (!dialogOpen() && e.dataTransfer) files(Array.from(e.dataTransfer.files), recent ? undefined : pad.at(e))
 }
+const tools: Record<string, string> = {
+  '1': 'hand', h: 'hand', '2': 'select', v: 'select', '3': 'rect', r: 'rect',
+  '4': 'pen', p: 'pen', b: 'pen', '5': 'text', t: 'text', '6': 'arrow', a: 'arrow', e: 'erase'
+}
+function help() {
+  const panel = modal('快捷键与操作', 'shortcuts')
+  for (const [label, key] of [
+    ['平移 · 选择 · 矩形', '1 H  ·  2 V  ·  3 R'], ['钢笔 · 文字 · 箭头', '4 P  ·  5 T  ·  6 A'],
+    ['擦除笔迹 · 调节粗细', 'E  ·  [  ]'], ['框选 · 加选', '拖动空白处 · Shift'],
+    ['平移画布', '空格拖动 / 右拖 / 滚轮'], ['缩放 · 原始大小', 'Ctrl + 滚轮 · 0'],
+    ['显示全部 · 聚焦所选', 'F · Shift + F'], ['添加文字 · 居中图片', '双击空白处 · 双击图片'],
+    ['编辑文字 · 预览图片', 'Enter'], ['微调 · 快移', '方向键 · Shift + 方向键'],
+    ['正方形 · 约束箭头方向', '绘制时按 Shift'], ['撤销 · 重做', 'Ctrl + Z · Ctrl + Shift + Z'],
+    ['重做', 'Ctrl + Y / Ctrl + R'], ['全选 · 删除', 'Ctrl + A · Delete'],
+    ['粘贴 · 上传', 'Ctrl + V · Ctrl + O'], ['退出工具 · 帮助', 'Esc · 7 / ?']
+  ]) {
+    const row = el('div', 'shortcut')
+    row.append(el('span', '', label), el('kbd', '', key))
+    panel.append(row)
+  }
+}
+function hideMenu() { $('context').hidden = true }
+function menu(e: PointerEvent, objects: Item[], at: Point) {
+  const box = $('context')
+  box.replaceChildren()
+  const add = (name: Parameters<typeof button>[0], label: string, key: string, action: () => void, disabled = false) => {
+    const item = button(name, label, () => { hideMenu(); action() }, true)
+    item.append(el('kbd', '', key))
+    item.disabled = disabled
+    box.append(item)
+  }
+  const obj = objects[0]
+  if (!obj) {
+    add('Type', '在这里添加文字', 'T', () => textInput(at))
+    add('Pencil', '钢笔', 'P', () => pad.setTool('pen'))
+    add('Upload', '上传文件', 'Ctrl O', () => choose('files'))
+    add('Scan', '显示全部', 'F', () => pad.fit())
+    add('MousePointer2', '全选', 'Ctrl A', pad.selectAll)
+  } else {
+    if (objects.length === 1) {
+      if (obj.type === 'text') {
+        add('Edit', '编辑文字', 'Enter', () => textInput(undefined, obj))
+        add('Copy', '复制文字', 'Ctrl C', () => copy(obj.text, document.querySelector<HTMLElement>('.object.selected .textBody')!))
+      }
+      if (obj.type === 'image') {
+        add('Image', '预览图片', 'Enter', () => preview(obj))
+        add('Pencil', '标注', 'P', () => focus(obj, true))
+      }
+      if (obj.attachment) add('Download', '下载原件', '', () => download(active.slug, obj).click())
+    }
+    if (!obj.parent) add('Expand', '聚焦所选', 'Shift F', () => pad.fit(objects, 2))
+    add('Trash2', objects.length > 1 ? '删除 ' + objects.length + ' 项' : '删除', 'Del', () => remove(objects))
+  }
+  box.append(el('hr'))
+  add('Undo', '撤销', 'Ctrl Z', () => reverse('undo'), $<HTMLButtonElement>('undo').disabled)
+  add('Redo', '重做', 'Ctrl Y', () => reverse('redo'), $<HTMLButtonElement>('redo').disabled)
+  add('Keyboard', '快捷键', '7', help)
+  box.hidden = false
+  box.style.left = Math.max(4, Math.min(e.clientX, innerWidth - box.offsetWidth - 6)) + 'px'
+  box.style.top = Math.max(4, Math.min(e.clientY, innerHeight - box.offsetHeight - 6)) + 'px'
+}
+document.addEventListener('pointerdown', e => {
+  if (!(e.target as Element).closest('#context')) hideMenu()
+  if (e.button === 2 && !(e.target as Element).closest('input,textarea')) e.preventDefault()
+}, true)
+document.addEventListener('contextmenu', e => {
+  if (!(e.target as Element).closest('input,textarea,#list .textBody')) e.preventDefault()
+})
+document.addEventListener('dragstart', e => {
+  if (!(e.target as Element).closest('input,textarea,.textBody')) e.preventDefault()
+})
+$('undo').onclick = () => reverse('undo')
+$('redo').onclick = () => reverse('redo')
+$('help').onclick = help
+window.onblur = () => { pad.hold(false); hideMenu() }
+document.onkeyup = e => { if (e.code === 'Space') pad.hold(false) }
 document.onkeydown = e => {
-  if (dialogOpen() || recent || e.metaKey || e.ctrlKey || e.altKey || !active.board) return
-  const tool = ({ v: 'select', p: 'pen', t: 'text', h: 'hand' } as Record<string, string>)[e.key.toLowerCase()]
-  if (tool) pad.setTool(tool)
-  if (e.key === 'Escape') pad.reset()
-  if (e.key === 'Delete' && !window.getSelection()?.toString()) pad.remove()
+  if (dialogOpen() || e.altKey || e.isComposing || !active.board) return
+  const key = e.key.toLowerCase()
+  const mod = e.ctrlKey || e.metaKey
+  if (key === 'escape' && !$('context').hidden) { hideMenu(); return }
+  hideMenu()
+  if (mod && (key === 'z' || key === 'y' || (key === 'r' && !e.shiftKey && active.redo.length))) {
+    e.preventDefault()
+    reverse(key !== 'z' || e.shiftKey ? 'redo' : 'undo')
+    return
+  }
+  if (mod && key === 'o') { e.preventDefault(); choose('files'); return }
+  if (recent) return
+  const items = pad.chosen(), obj = items[0]
+  if (mod && key === 'a') { e.preventDefault(); pad.selectAll(); return }
+  if (mod && key === 'c' && items.length === 1 && obj.type === 'text' && !getSelection()?.toString()) {
+    e.preventDefault()
+    copy(obj.text, document.querySelector<HTMLElement>('.object.selected .textBody')!)
+    return
+  }
+  if (mod) return
+  if (key === 'escape') { pad.reset(); getSelection()?.removeAllRanges(); return }
+  if (pad.busy()) return
+  if (tools[key]) pad.setTool(tools[key])
+  if (key === '7' || key === '?') help()
+  if (key === ' ') { e.preventDefault(); pad.hold(true) }
+  if (key === '0') pad.zoomBy(0)
+  if (key === '+' || key === '=') pad.zoomBy(1.2)
+  if (key === '-') pad.zoomBy(1 / 1.2)
+  if (key === 'f') e.shiftKey && obj && !obj.parent ? pad.fit(items, 2) : pad.fit()
+  if (key === '[' || key === ']') toast('笔宽 ' + pad.weight(key === '[' ? -1 : 1) + ' px')
+  if (key === 'enter' && items.length === 1) {
+    e.preventDefault()
+    if (obj.type === 'text') textInput(undefined, obj)
+    if (obj.type === 'image') preview(obj)
+  }
+  if ((key === 'delete' || key === 'backspace') && !getSelection()?.toString()) {
+    e.preventDefault()
+    pad.remove()
+  }
+  const direction: Record<string, number[]> = { arrowup: [0, -1], arrowdown: [0, 1], arrowleft: [-1, 0], arrowright: [1, 0] }
+  if (obj && !obj.parent && direction[key]) {
+    e.preventDefault()
+    const [x, y] = direction[key], step = e.shiftKey ? 10 : 1
+    if (!active.jobs.size) shift(items, x * step, y * step)
+  }
 }
 window.onbeforeunload = e => { if (active.jobs.size) { e.preventDefault(); e.returnValue = true } }
 window.onpopstate = () => navigate(location.pathname.split('/')[2], false)

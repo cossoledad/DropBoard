@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 
 export class Problem extends Error {
   constructor(status, message) {
@@ -10,9 +10,8 @@ export function check(ok, message = '参数不正确', status = 400) {
   if (!ok) throw new Problem(status, message)
 }
 
-export const secret = () => randomBytes(24).toString('base64url')
+export const randomSlug = () => randomBytes(24).toString('base64url')
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex')
-export const matches = (a, b) => !!a && !!b && timingSafeEqual(Buffer.from(digest(a)), Buffer.from(digest(b)))
 export const validSlug = slug => typeof slug === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(slug)
 
 export function settings(env = process.env) {
@@ -23,7 +22,6 @@ export function settings(env = process.env) {
   }
   return {
     dir: env.DATA_DIR || 'data',
-    key: env.BOARD_KEY,
     fileBytes: number('FILE_BYTES', 5 * 1024 ** 2),
     boardBytes: number('BOARD_BYTES', 200 * 1024 ** 2),
     tempBytes: number('TEMP_BYTES', 50 * 1024 ** 2),
@@ -48,14 +46,15 @@ export function newObject(input) {
     check(typeof input.text === 'string' && input.text.trim() && input.text.length <= 50000, '文字不能为空或超过 50000 字')
     return { ...box, type: 'text', text: input.text }
   }
-  const { points, color, parent, size } = input
+  const { points, color, parent, size, brush = 'line' } = input
+  check(['line', 'pen', 'rect', 'arrow'].includes(brush))
   check(input.type === 'stroke' && Array.isArray(points) && points.length > 0 && points.length <= 8000, '笔迹无效或过长')
-  check(typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) && [2, 4, 8].includes(size))
+  check(typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) && Number.isInteger(size) && size >= 1 && size <= 32)
   check(parent == null || typeof parent === 'string')
   return {
-    ...box, type: 'stroke', parent: parent || null, color, size,
+    ...box, type: 'stroke', parent: parent || null, color, size, brush,
     points: points.map(p => {
-      check(Array.isArray(p) && p.length === 2)
+      check(Array.isArray(p) && (p.length === 2 || (brush === 'pen' && p.length === 3 && p[2] >= 0 && p[2] <= 1)))
       return p.map(coord)
     })
   }

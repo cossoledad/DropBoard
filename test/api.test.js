@@ -12,10 +12,10 @@ const png = Buffer.from('89504e470d0a1a0a00ffc4a2', 'hex')
 async function client(t, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dropboard-'))
   const config = { ...settings({}), dir, ...options }
-  let server, url, cookie, key
+  let server, url
   async function restart() {
     if (server) await new Promise(resolve => server.close(resolve))
-    ;({ server, key } = app(config))
+    ;({ server } = app(config))
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
     url = 'http://127.0.0.1:' + server.address().port + '/api/'
@@ -25,39 +25,37 @@ async function client(t, options = {}) {
     rmSync(dir, { recursive: true, force: true })
   })
   await restart()
-  async function request(path, method = 'GET', body, status = 200, auth = cookie, extra = {}) {
+  async function request(path, method = 'GET', body, status = 200, extra = {}) {
     const response = await fetch(url + path, {
-      method, headers: { 'x-dropboard': '1', cookie: auth || '', ...extra },
+      method, headers: extra,
       body: Buffer.isBuffer(body) ? body : JSON.stringify(body)
     })
     assert.equal(response.status, status, path + ': ' + response.status)
-    if (path === 'auth' && status === 200) return response.headers.get('set-cookie').split(';')[0]
     if (response.headers.get('content-type').includes('json')) return response.json()
     return Buffer.from(await response.arrayBuffer())
   }
-  cookie = await request('auth', 'POST', { key })
-  const upload = (op, bytes = png, status = 201, board = 'desk', auth = cookie) =>
-    request('boards/' + board + '/uploads', 'POST', bytes, status, auth,
+  const upload = (op, bytes = png, status = 201, board = 'desk') =>
+    request('boards/' + board + '/uploads', 'POST', bytes, status,
       { 'x-file-name': encodeURIComponent('图 1.png'), 'x-geometry': JSON.stringify(box), 'x-operation': op })
   const desk = () => request('boards/desk')
   return { request, upload, desk, restart, files: () => readdirSync(join(dir, 'files')) }
 }
 
-test('device login, no listing, board boundaries, untrusted content', async t => {
+test('no credentials, no listing, board boundaries, untrusted content', async t => {
   const { request, upload, desk } = await client(t)
-  await request('auth', 'POST', { key: 'wrong' }, 401)
-  await request('boards/desk', 'GET', undefined, 401, '')
+  await request('auth', 'POST', {}, 404)
+  await request('boards/desk')
   await request('boards', 'GET', undefined, 404)
   await request('boards', 'POST', { slug: 'work' }, 201)
   await upload('operation1', Buffer.from('<svg onload=alert(1)>'))
   const [obj] = (await desk()).objects
   assert.equal(obj.type, 'file')
   const path = '/attachments/' + obj.attachment
-  await request('boards/desk' + path, 'GET', undefined, 401, '')
+  await request('boards/desk' + path)
   await request('boards/work' + path, 'GET', undefined, 404)
   await request('boards/desk' + path + '/preview', 'GET', undefined, 415)
   await request('boards/work/objects/' + obj.id, 'DELETE', { revision: 1 }, 404)
-  await request('boards/desk/objects', 'POST', {}, 403, undefined, { origin: 'http://example.org' })
+  await request('boards/desk/objects', 'POST', {}, 403, { origin: 'http://example.org' })
 })
 
 test('lost response, restart, intentional duplicate, stale revision, annotation cascade', async t => {
@@ -71,7 +69,7 @@ test('lost response, restart, intentional duplicate, stale revision, annotation 
   assert.equal(files().length, 2)
   const stroke = { ...box, type: 'stroke', parent: id, color: '#112233', size: 4, points: [[1, 1], [5, 5]] }
   const path = 'boards/desk/objects'
-  await request(path, 'POST', stroke, 201, undefined, { 'x-operation': 'operation3' })
+  await request(path, 'POST', stroke, 201, { 'x-operation': 'operation3' })
   await request(path + '/' + id, 'PATCH', { revision: 1, x: 89 })
   await request(path + '/' + id, 'PATCH', { revision: 1, y: 4 }, 409)
   await restart()
@@ -86,22 +84,19 @@ test('lost response, restart, intentional duplicate, stale revision, annotation 
   assert.equal((await desk()).used, 0)
 })
 
-test('temporary grant reads and writes only one board, expires across restart', async t => {
+test('temporary URL expires across restart without cookies', async t => {
   const { request, upload, restart, files } = await client(t, { ttl: 650 })
   const { slug } = await request('boards', 'POST', { temporary: true }, 201)
   const path = 'boards/' + slug
-  const { share } = await request(path)
-  const grant = await request('auth', 'POST', { share, slug }, 200, '')
-  await request('boards/desk', 'GET', undefined, 401, grant)
-  await request('boards', 'POST', { slug: 'bad' }, 401, grant)
-  await upload('operation1', png, 201, slug, grant)
-  const file = (await request(path, 'GET', undefined, 200, grant)).objects[0].attachment
+  assert.equal((await request(path)).share, undefined)
+  await upload('operation1', png, 201, slug)
+  const file = (await request(path)).objects[0].attachment
   await restart()
   await new Promise(resolve => setTimeout(resolve, 680))
-  await request(path, 'GET', undefined, 404)
-  await request(path + '/attachments/' + file, 'GET', undefined, 404)
-  await request('auth', 'POST', { share, slug }, 404, '')
+  await request(path, 'GET', undefined, 410)
+  await request(path + '/attachments/' + file, 'GET', undefined, 410)
   await restart()
+  await request('boards', 'POST', { slug }, 410)
   assert.deepEqual(files(), [])
 })
 
@@ -126,4 +121,27 @@ test('default file boundary accepts exactly 5 MiB, rejects one extra byte', asyn
   assert.equal(objects.length, 1)
   assert.equal(files().length, 1)
   assert.deepEqual(await request('boards/desk/attachments/' + objects[0].attachment), bytes)
+})
+
+test('object history restores original bytes and marks, refuses cross-board and stale undo', async t => {
+  const { request, upload, desk, files } = await client(t)
+  const { id, undo } = await upload('history-file')
+  const path = 'boards/desk/objects'
+  const reverse = (token, status = 200) => request('boards/desk/history', 'POST', { token }, status)
+  await request('boards', 'POST', { slug: 'work' }, 201)
+  await request('boards/work/history', 'POST', { token: undo }, 409)
+  await request(path, 'POST', { ...box, type: 'stroke', parent: id, points: [[1, 2, .8]], brush: 'pen', color: '#121212', size: 4 },
+    201, { 'x-operation': 'history-stroke' })
+  await reverse(undo, 409)
+  const { undo: move } = await request(path + '/' + id, 'PATCH', { x: 50, revision: 1 })
+  const { undo: del } = await request(path + '/' + id, 'DELETE', { revision: 2 })
+  assert.equal(files().length, 0)
+  const { undo: redo } = await reverse(del)
+  assert.equal((await reverse(del)).undo, redo)
+  const [image, mark] = (await desk()).objects
+  assert.equal(mark.parent, image.id)
+  assert.deepEqual(await request('boards/desk/attachments/' + image.attachment), png)
+  await reverse(move)
+  assert.equal((await desk()).objects[0].x, box.x)
+  await reverse(redo, 409)
 })
