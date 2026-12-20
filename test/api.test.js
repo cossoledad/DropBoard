@@ -145,3 +145,22 @@ test('object history restores original bytes and marks, refuses cross-board and 
   assert.equal((await desk()).objects[0].x, box.x)
   await reverse(redo, 409)
 })
+
+test('orientation is validated, reversible and stored independently of image bytes', async t => {
+  const { desk, request, upload, restart } = await client(t)
+  const { id } = await upload('rotate-test')
+  const path = 'boards/desk/objects/' + id
+  await request(path, 'PATCH', { revision: 1, angle: '90deg' }, 400)
+  await request(path, 'PATCH', { revision: 1, mirror: 1 }, 400)
+  const { undo } = await request(path, 'PATCH', { revision: 1, angle: -90, mirror: true })
+  const { undo: redo } = await request('boards/desk/history', 'POST', { token: undo })
+  assert.equal((await desk()).objects[0].angle ?? 0, 0)
+  await request('boards/desk/history', 'POST', { token: redo })
+  await restart()
+  const [obj] = (await desk()).objects
+  assert.equal(obj.angle, 270)
+  assert.equal(obj.mirror, true)
+  assert.deepEqual(await request('boards/desk/attachments/' + obj.attachment), png)
+  const file = await upload('plainfile', Buffer.from('text'))
+  await request('boards/desk/objects/' + file.id, 'PATCH', { revision: 1, angle: 45 }, 400)
+})

@@ -37,7 +37,16 @@ function coord(n) {
 export function geometry(input, old) {
   const { x, y, w, h } = { ...old, ...input }
   check(w >= 1 && w <= 10000 && h >= 1 && h <= 10000, '无效尺寸')
-  return { x: coord(x), y: coord(y), w: coord(w), h: coord(h) }
+  const box = { x: coord(x), y: coord(y), w: coord(w), h: coord(h) }
+  if (input.angle !== undefined) {
+    check(old?.type === 'image' && Number.isFinite(input.angle), '图片角度无效')
+    box.angle = coord((input.angle % 360 + 360) % 360) % 360
+  }
+  if (input.mirror !== undefined) {
+    check(old?.type === 'image' && typeof input.mirror === 'boolean', '图片方向无效')
+    box.mirror = input.mirror
+  }
+  return box
 }
 
 export function newObject(input) {

@@ -26,9 +26,10 @@
 <main>
   <div id="viewport">
     <div id="world"></div>
+    <div id="writing"></div>
     <div id="marquee" hidden></div><div id="nib" hidden></div>
   </div>
-  <section id="list" hidden></section>
+  <section id="list" hidden><div id="composer"></div><div id="rows"></div></section>
   <div id="empty" hidden>
     <svg class="drawing" viewBox="0 0 128 76" fill="none" shape-rendering="crispEdges" aria-hidden="true">
       <path fill="#dad3b9" d="M14 62h97v2h8v2H10v-2h4z"/>
@@ -48,9 +49,7 @@
       <image href="/mark.svg" x="78" y="19" width="48" height="48"/>
       <path fill="#bd7537" d="M8 32h2v4h4v2h-4v4H8v-4H4v-2h4zM88 7h2v4h4v2h-4v4h-2v-4h-4v-2h4zM111 10h2v2h-2zM19 52h3v3h-3z"/>
     </svg>
-    <h1>从一张白纸开始</h1>
     <p id="hint"></p>
-    <div class="emptyActions"><button id="addText"><i data-i="Type"></i>添加文字</button><button id="pick"><i data-i="Upload"></i>上传文件</button></div>
   </div>
   <div class="dock" id="tools">
     <button data-tool="hand" title="平移 (1 / H)" aria-label="平移"><i data-i="Hand"></i><kbd>1</kbd></button>
@@ -76,9 +75,9 @@
     <button id="plus" aria-label="放大"><i data-i="Plus"></i></button>
     <b></b><button id="fit" title="显示全部" aria-label="显示全部"><i data-i="Scan"></i></button>
   </div>
-  <button class="primary" id="add" hidden><i data-i="Plus"></i>添加内容</button>
+  <button class="primary" id="add" aria-label="添加内容" hidden><i data-i="Plus"></i>添加内容</button>
   <div id="tasks" aria-live="polite"></div>
-  <div id="drop" hidden>松开以添加到当前板</div>
+  <div id="drop" hidden>松开添加</div>
   <div id="toast" role="status" hidden></div>
 </main>
 <div id="context" role="menu" hidden></div>

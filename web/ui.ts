@@ -1,3 +1,4 @@
+import { bounds, type Orientation } from './geometry'
 import { icon, type Icon } from './icons'
 import { trace, type Mark, type Brush } from './pen'
 export { icon }
@@ -21,23 +22,65 @@ export function button(name: Icon, label: string, action: () => void, withText =
 document.querySelectorAll<HTMLElement>('[data-i]').forEach(i => i.replaceWith(icon(i.dataset.i as Icon)))
 
 const dialog = $<HTMLDialogElement>('modal')
+let anchor: HTMLElement | null = null
 export function close() {
+  anchor = null
   dialog.close()
+  dialog.removeAttribute('style')
   $('panel').replaceChildren()
 }
 export function modal(title: string, cls = '', dismiss = true) {
+  close()
   const panel = $('panel')
   dialog.className = cls
   dialog.oncancel = e => { if (!dismiss) e.preventDefault() }
   dialog.onclick = e => { if (dismiss && e.target === dialog) close() }
-  panel.replaceChildren()
   const head = el('div', 'modalHead')
   head.append(el('h2', '', title))
   if (dismiss) head.append(button('X', '关闭', close))
   panel.append(head)
-  if (!dialog.open) dialog.showModal()
+  dialog.showModal()
   return panel
 }
+
+// Transient tools share one non-modal surface. Clicking the board still works.
+export function togglePanel(target: HTMLElement, open: () => void) {
+  if (anchor === target && dialog.open) close()
+  else open()
+}
+export function popover(target: HTMLElement, cls: string) {
+  close()
+  anchor = target
+  dialog.className = 'popover ' + cls
+  dialog.oncancel = dialog.onclick = null
+  dialog.show()
+  const panel = $('panel')
+  queueMicrotask(() => {
+    if (!dialog.open || anchor !== target) return
+    const rect = target.getBoundingClientRect()
+    const x = rect.left + (rect.width - dialog.offsetWidth) / 2
+    const below = rect.bottom + 8
+    const above = rect.top - dialog.offsetHeight - 8
+    const y = below + dialog.offsetHeight < innerHeight ? below : above
+    dialog.style.left = Math.max(8, Math.min(innerWidth - dialog.offsetWidth - 8, x)) + 'px'
+    dialog.style.top = Math.max(8, Math.min(innerHeight - dialog.offsetHeight - 8, y)) + 'px'
+  })
+  return panel
+}
+document.addEventListener('pointerdown', e => {
+  const node = e.target as Node
+  if (dialog.open && anchor && !dialog.contains(node) && !anchor.contains(node)) close()
+}, true)
+document.addEventListener('keydown', e => {
+  if (dialog.open && anchor && e.key === 'Escape') {
+    e.preventDefault()
+    e.stopPropagation()
+    const trigger = anchor
+    close()
+    trigger.focus({ preventScroll: true })
+  }
+}, true)
+window.addEventListener('resize', () => { if (anchor && !dialog.contains(document.activeElement)) close() })
 
 let timer = 0
 export function toast(message: string) {
@@ -79,7 +122,7 @@ export async function copy(text: string, source: HTMLElement) {
 export const dialogOpen = () => dialog.open
 
 export type Box = { x: number; y: number; w: number; h: number }
-export type Item = Box & {
+export type Item = Box & Orientation & {
   id: string; type: 'image' | 'file' | 'stroke' | 'text'; created: number; revision: number
   name: string; bytes: number; text: string; attachment: string
   parent?: string; brush?: Brush; points: number[][]; color: string; size: number; baseW: number; baseH: number
@@ -133,6 +176,7 @@ export function pruneImages(board?: Board) {
 }
 export function picture(board: Board, obj: Item, modal = false) {
   const wrap = el('div', 'picture')
+  if (obj.mirror) wrap.style.transform = 'scaleX(-1)'
   const key = attachmentPath(board.slug, obj)
   let img = modal ? undefined : previews.get(key)
   if (!img) {
@@ -155,6 +199,21 @@ export function picture(board: Board, obj: Item, modal = false) {
   }
   wrap.append(img, svg)
   return wrap
+}
+
+// Fit the rotated picture and its annotations into the list or full preview.
+export function galleryPicture(board: Board, obj: Item, preview = false) {
+  const stage = el('div', 'photoStage')
+  const frame = el('div', 'frame')
+  const { w, h } = bounds(obj)
+  stage.style.aspectRatio = w + ' / ' + h
+  stage.style.setProperty('--ratio', String(w / h))
+  frame.style.width = obj.w / w * 100 + '%'
+  frame.style.height = obj.h / h * 100 + '%'
+  frame.style.transform = 'translate(-50%, -50%) rotate(' + (obj.angle ?? 0) + 'deg)'
+  frame.append(picture(board, obj, preview))
+  stage.append(frame)
+  return stage
 }
 
 export class Failure extends Error {

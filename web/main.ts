@@ -1,8 +1,9 @@
+import type { Orientation } from './geometry'
 import QRCode from 'qrcode'
 import { canvas } from './canvas'
 import {
   $, api, button, close, copy, dialogOpen, download, el, Failure, fileLabel, formatSize,
-  icon, modal, operation, pathFor, picture, pruneImages, sendFile, toast, type Board, type Box, type Item, type Result
+  icon, modal, popover, togglePanel, operation, pathFor, galleryPicture, pruneImages, sendFile, toast, type Board, type Box, type Item, type Result
 } from './ui'
 
 type Session = {
@@ -26,16 +27,21 @@ function status() {
   }
   const state = $('status')
   state.className = failed || offline ? 'warning' : ''
+  if (editor && !failed && !offline && !jobs.size) {
+    state.replaceChildren(icon('Edit'), '编辑中')
+    return
+  }
   state.replaceChildren(icon(failed ? 'TriangleAlert' : jobs.size ? 'Loader' : offline ? 'CloudOff' : board ? 'CloudCheck' : 'Loader'),
     failed ? '保存失败' : jobs.size ? '保存中' : offline ? '刷新失败' : board ? '已保存' : '加载中')
 }
 function show(recentMode: boolean) {
+  editor?.save()
   recent = recentMode
   $('listTab').classList.toggle('active', recent)
   $('canvasTab').classList.toggle('active', !recent)
   $('list').hidden = $('add').hidden = !recent
   $('viewport').hidden = $('tools').hidden = $('zoom').hidden = recent
-  $('hint').textContent = recent ? '添加文字、照片或文件，稍后在另一台设备取用' : '粘贴文字或截图，也可以直接拖入文件'
+  $('hint').textContent = recent ? '暂无内容' : '双击写字 · 粘贴或拖入文件'
   pad.reset()
   render()
 }
@@ -44,7 +50,7 @@ function render() {
   pruneImages(board)
   $('empty').hidden = !board || board.objects.length > 0 || !!active.jobs.size
   $('empty').classList.toggle('recent', recent)
-  $('list').replaceChildren()
+  $('rows').replaceChildren()
   if (board && recent) renderList(board)
   pad.update(board)
   if (active.fit && !recent && board) { pad.fit(); active.fit = false }
@@ -52,11 +58,8 @@ function render() {
 }
 
 function renderList(board: Board) {
-  const list = $('list')
+  const list = $('rows')
   const rows = board.objects.filter(o => !o.parent).reverse()
-  const heading = el('div', 'listHead')
-  heading.append(el('h2', '', '最近内容'), el('small', '', rows.length + ' 项'))
-  if (rows.length) list.append(heading)
   for (const obj of rows) {
     const row = el('article', 'row ' + obj.type)
     const tools = el('div', 'rowActions')
@@ -65,20 +68,21 @@ function renderList(board: Board) {
     if (obj.type === 'text') {
       const body = el('div', 'textBody', obj.text)
       row.append(body)
-      tools.append(button('Copy', '复制', () => copy(obj.text, body), true))
+      tools.append(button('Edit', '编辑文字', () => textInput(undefined, obj)), button('Copy', '复制', () => copy(obj.text, body), true))
     } else if (obj.type === 'file') {
       row.append(fileLabel(obj))
       tools.append(download(board.slug, obj, '下载'))
     } else if (obj.type === 'image') {
-      const pic = picture(board, obj)
+      const pic = galleryPicture(board, obj)
       pic.onclick = () => preview(obj)
       row.append(pic)
-      tools.append(button('Pencil', '标注', () => focus(obj, true), true), download(board.slug, obj, '原图'))
+      tools.append(button('Rotate', '右转 90°', () => rotateImage(obj, 90)), button('Pencil', '标注', () => focus(obj, true), true), download(board.slug, obj, '原图'))
     } else {
       row.append(el('strong', '', '自由笔迹'))
       tools.append(button('Scan', '在画布查看', () => focus(obj), true))
     }
-    tools.append(button('Trash2', '删除', () => remove([obj])))
+    const trash = button('Trash2', '删除', () => remove([obj], trash))
+    tools.append(trash)
     row.append(tools)
     list.append(row)
   }
@@ -91,13 +95,15 @@ function focus(obj: Item, pen = false) {
 function preview(obj: Item) {
   const board = active.board!
   const panel = modal(obj.name, 'preview')
-  const pic = picture(board, obj, true)
+  const pic = galleryPicture(board, obj, true)
+  panel.parentElement!.style.setProperty('--image-ratio', pic.style.getPropertyValue('--ratio'))
   const footer = el('div', 'footer')
   footer.append(button('Pencil', '标注', () => focus(obj, true), true), download(board.slug, obj, '下载原图'))
   panel.append(pic, footer)
 }
 
 function navigate(slug: string, push = true) {
+  editor?.cancel()
   if (active) {
     active.reading?.abort()
     clearTimeout(active.expiry)
@@ -116,6 +122,7 @@ function navigate(slug: string, push = true) {
   sync(session)
 }
 function unavailable(msg: string) {
+  editor?.cancel()
   active.board = undefined
   render()
   const panel = modal(msg, '', false)
@@ -181,6 +188,7 @@ function reverse(side: Side) {
 
 function task(session: Session, label: string, work: (progress: (n: number) => void) => Promise<Result>, refit = false, box?: Box, side?: Side) {
   const row = el('div', 'job')
+  if (label.startsWith('上传')) row.classList.add('upload')
   $('tasks').append(row)
   session.jobs.add(row)
   if (box) session.reserved.push(box)
@@ -234,11 +242,14 @@ function task(session: Session, label: string, work: (progress: (n: number) => v
   }
   attempt()
 }
-function create(obj: object, box?: Box) {
+function create(obj: object, box?: Box, refit = !!box) {
   const session = active, op = operation()
-  task(session, '保存中', () => api<Result>(pathFor(session.slug) + '/objects', 'POST', obj, { 'X-Operation': op }), !!box, box)
+  task(session, '保存中', () => api<Result>(pathFor(session.slug) + '/objects', 'POST', obj, { 'X-Operation': op }), refit, box)
 }
-function change(obj: Item, pos: Point | Box | { text: string; h: number }) {
+function rotateImage(obj: Item, degrees: number) {
+  change(obj, { angle: (obj.angle ?? 0) + degrees })
+}
+function change(obj: Item, pos: Point | Box | Orientation | { text: string; h: number }) {
   const session = active
   task(session, '保存中', () => api<Result>(pathFor(session.slug) + '/objects/' + obj.id,
     'PATCH', { ...pos, revision: obj.revision }))
@@ -253,12 +264,14 @@ function batch(objects: Item[], delta?: Point) {
 function shift(objects: Item[], dx: number, dy: number) {
   batch(objects, { x: dx, y: dy })
 }
-function remove(objects: Item[]) {
-  if (objects.every(o => o.type === 'stroke')) return batch(objects)
-  const panel = modal(objects.length > 1 ? '删除 ' + objects.length + ' 项？' : '删除此内容？')
+function remove(objects: Item[], source?: HTMLElement) {
+  if (!objects.length) return
+  if (objects.every(o => o.type === 'stroke') || (objects.length === 1 && objects[0].type === 'text')) return batch(objects)
+  const trigger = source ?? document.querySelector<HTMLElement>('#world:not(.multiple) .selected .controls button[title="删除"]') ?? $('remove')
+  const panel = popover(trigger, 'confirm')
   const confirm = button('Trash2', '确认删除', () => { close(); batch(objects) }, true)
   confirm.className = 'danger'
-  panel.append(el('p', 'note', '所有设备将同步删除，图片的标注也会一起移除。'), confirm)
+  panel.append(el('span', '', objects.length > 1 ? '删除 ' + objects.length + ' 项？' : '删除此项？'), button('X', '取消', close), confirm)
 }
 type Point = { x: number; y: number }
 function textHeight(text: string) {
@@ -270,23 +283,76 @@ function textItem(text: string, at?: Point) {
   const box = pad.place(310, textHeight(text), at, active.reserved)
   create({ ...box, text, type: 'text' }, box)
 }
+let editor: { save: () => void; cancel: () => void; field: HTMLTextAreaElement } | undefined
+
 function textInput(at?: Point, obj?: Item) {
-  const panel = modal(obj ? '编辑文字' : '添加文字')
+  if (!active.board) return
+  close()
+  editor?.save()
+  const session = active
+  const host = recent ? $('composer') : $('writing')
+  const box = recent ? undefined : pad.editBox(at, obj)
+  const wrap = el('div', 'editor')
   const field = el('textarea')
-  field.placeholder = '在这里粘贴或输入文字…'
+  field.setAttribute('aria-label', obj ? '编辑文字' : '添加文字')
+  field.placeholder = '输入文字…'
   field.maxLength = 50000
-  if (obj) field.value = obj.text
-  const send = button('ArrowRight', obj ? '保存修改' : '添加到白板', () => {
-    if (!field.value.trim()) return field.focus()
-    close()
+  field.value = obj?.text ?? ''
+  field.rows = 1
+  if (box) {
+    Object.assign(wrap.style, { left: box.x + 'px', top: box.y + 'px', width: box.w + 'px' })
     if (obj) {
-      if (obj.text !== field.value) change(obj, { text: field.value, h: textHeight(field.value) })
-    } else textItem(field.value, at)
-  }, true)
-  send.className = 'primary'
-  field.onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send.click() }
-  panel.append(field, send)
-  field.focus()
+      host.dataset.edit = obj.id
+      document.querySelector('[data-id="' + obj.id + '"]')?.classList.add('editing')
+    }
+  } else $('list').scrollTop = 0
+  function finish(commit: boolean) {
+    if (editor?.field !== field) return
+    const text = field.value
+    const height = Math.min(340, field.offsetHeight)
+    editor = undefined
+    delete host.dataset.edit
+    document.querySelector('.object.editing')?.classList.remove('editing')
+    wrap.remove()
+    $('empty').classList.remove('writing')
+    status()
+    if (!commit || !text.trim() || session !== active || !session.board) return
+    if (obj) {
+      if (text !== obj.text) change(obj, { text, h: height })
+    } else if (box) {
+      const placed = { ...box, h: height }
+      create({ ...placed, text, type: 'text' }, placed, false)
+    } else textItem(text)
+  }
+  const save = () => finish(true), cancel = () => finish(false)
+  editor = { save, cancel, field }
+  status()
+  const actions = el('div', 'editActions')
+  actions.append(button('X', '取消', cancel), button('Check', obj ? '保存修改' : '添加到白板', save))
+  actions.onpointerdown = e => e.preventDefault()
+  wrap.onkeydown = e => {
+    if (e.isComposing || e.keyCode === 229) return
+    if (e.key === 'Escape') { e.preventDefault(); cancel() }
+    if (e.target === field && e.key === 'Enter' && (e.ctrlKey || e.metaKey || (!mobile.matches && !e.shiftKey))) {
+      e.preventDefault()
+      save()
+    }
+  }
+  field.onblur = e => {
+    if (!wrap.contains(e.relatedTarget as Node | null) && document.hasFocus()) save()
+  }
+  function grow() {
+    field.style.height = 'auto'
+    field.style.height = Math.min(340, field.scrollHeight) + 'px'
+    if (box) pad.revealEditor(wrap)
+  }
+  field.oninput = grow
+  wrap.append(field, actions)
+  host.append(wrap)
+  $('empty').classList.add('writing')
+  grow()
+  field.focus({ preventScroll: true })
+  if (obj) field.setSelectionRange(field.value.length, field.value.length)
 }
 
 async function dimensions(file: File) {
@@ -317,16 +383,17 @@ function boardPicker() {
   const session = active
   const board = active.board
   if (!board) return
-  const panel = modal('切换白板')
+  const panel = popover($('board'), 'boards')
   panel.append(el('p', 'note', formatSize(board.used) + ' / ' + formatSize(board.quota) +
-    (board.expires ? ' · ' + new Date(board.expires).toLocaleString() + ' 到期' : ' · 长期保留')))
+    (board.expires ? ' · ' + new Date(board.expires).toLocaleString() + ' 到期' : '')))
   const form = el('form', 'inline')
   const name = el('input')
   name.placeholder = '输入板名，如 desk'
   name.pattern = '[a-zA-Z0-9_\\-]{1,64}'
   name.required = true
   const submit = el('button', 'primary', '打开或创建')
-  const hint = el('p', 'note', '板名可使用英文字母、数字、短横线和下划线。')
+  const hint = el('p', 'note')
+  name.title = '英文字母、数字、短横线或下划线'
   async function open(temporary: boolean) {
     const slug = name.value.trim()
     try {
@@ -346,7 +413,7 @@ function boardPicker() {
 function share() {
   const b = active.board
   if (!b) return
-  const panel = modal(b.expires ? '分享临时板' : '在另一台设备打开', 'share')
+  const panel = popover($('share'), 'share')
   const host = el('select')
   for (const address of [...b.hosts, location.hostname]) host.add(new Option(address, address))
   const qr = el('canvas')
@@ -361,25 +428,24 @@ function share() {
   }
   host.onchange = update
   update()
-  const note = el('p', 'note', b.expires ? '持有链接即可读写此板，' + new Date(b.expires).toLocaleString() + ' 到期。' : '同一网络中，知道板地址的人均可读写。')
+  const note = el('p', 'note', b.expires ? new Date(b.expires).toLocaleString() + ' 到期。' : '知道地址即可读写。')
   const bar = el('div', 'inline')
   bar.append(url, button('Copy', '复制链接', () => copy(url.value, url)))
   panel.append(qr, note)
   if (b.hosts.length) panel.append(host)
-  else if (['127.0.0.1', 'localhost'].includes(location.hostname)) note.textContent += ' 当前仅本机可用。手机扫码请使用局域网调试。'
+  else if (['127.0.0.1', 'localhost'].includes(location.hostname)) note.textContent += ' 当前仅本机。'
   panel.append(bar)
 }
 function choose(id: string) { close(); $(id).click() }
 function addMenu() {
-  const panel = modal('添加内容')
+  const panel = popover($('add'), 'addMenu')
   panel.append(button('ClipboardPaste', '粘贴或输入文字', () => textInput(), true),
     button('Image', '从相册选择', () => choose('photos'), true), button('Folder', '选择文件', () => choose('files'), true))
 }
-$('add').onclick = addMenu
-$('pick').onclick = $('upload').onclick = () => choose('files')
-$('addText').onclick = () => textInput()
-$('board').onclick = boardPicker
-$('share').onclick = share
+$('add').onclick = () => togglePanel($('add'), addMenu)
+$('upload').onclick = () => choose('files')
+$('board').onclick = () => togglePanel($('board'), boardPicker)
+$('share').onclick = () => togglePanel($('share'), share)
 $('refresh').onclick = () => sync()
 $('canvasTab').onclick = () => show(false)
 $('listTab').onclick = () => show(true)
@@ -388,7 +454,7 @@ for (const id of ['files', 'photos']) {
   input.onchange = () => { files(Array.from(input.files || [])); input.value = '' }
 }
 document.onpaste = e => {
-  if (dialogOpen() || !active.board || !e.clipboardData) return
+  if (editor || dialogOpen() || !active.board || !e.clipboardData) return
   e.preventDefault()
   if (e.clipboardData.files.length) files(Array.from(e.clipboardData.files))
   else textItem(e.clipboardData.getData('text/plain'))
@@ -408,13 +474,14 @@ const tools: Record<string, string> = {
   '4': 'pen', p: 'pen', b: 'pen', '5': 'text', t: 'text', '6': 'arrow', a: 'arrow', e: 'erase'
 }
 function help() {
-  const panel = modal('快捷键与操作', 'shortcuts')
+  const panel = popover($('help'), 'shortcuts')
   for (const [label, key] of [
     ['平移 · 选择 · 矩形', '1 H  ·  2 V  ·  3 R'], ['钢笔 · 文字 · 箭头', '4 P  ·  5 T  ·  6 A'],
     ['擦除笔迹 · 调节粗细', 'E  ·  [  ]'], ['框选 · 加选', '拖动空白处 · Shift'],
     ['平移画布', '空格拖动 / 右拖 / 滚轮'], ['缩放 · 原始大小', 'Ctrl + 滚轮 · 0'],
     ['显示全部 · 聚焦所选', 'F · Shift + F'], ['添加文字 · 居中图片', '双击空白处 · 双击图片'],
-    ['编辑文字 · 预览图片', 'Enter'], ['微调 · 快移', '方向键 · Shift + 方向键'],
+    ['编辑文字 · 预览图片', 'Enter'], ['保存 · 换行', 'Enter · Shift + Enter'],
+    ['右转 · 左转图片', 'Shift + R · Shift + L'], ['微调 · 快移', '方向键 · Shift + 方向键'],
     ['正方形 · 约束箭头方向', '绘制时按 Shift'], ['撤销 · 重做', 'Ctrl + Z · Ctrl + Shift + Z'],
     ['重做', 'Ctrl + Y / Ctrl + R'], ['全选 · 删除', 'Ctrl + A · Delete'],
     ['粘贴 · 上传', 'Ctrl + V · Ctrl + O'], ['退出工具 · 帮助', 'Esc · 7 / ?']
@@ -448,6 +515,10 @@ function menu(e: PointerEvent, objects: Item[], at: Point) {
         add('Copy', '复制文字', 'Ctrl C', () => copy(obj.text, document.querySelector<HTMLElement>('.object.selected .textBody')!))
       }
       if (obj.type === 'image') {
+        add('Rotate', '右转 90°', 'Shift R', () => rotateImage(obj, 90))
+        add('Rotate', '左转 90°', 'Shift L', () => rotateImage(obj, -90))
+        add('Mirror', '水平翻转', '', () => change(obj, { mirror: !obj.mirror }))
+        if (obj.angle || obj.mirror) add('RefreshCw', '还原方向', '', () => change(obj, { angle: 0, mirror: false }))
         add('Image', '预览图片', 'Enter', () => preview(obj))
         add('Pencil', '标注', 'P', () => focus(obj, true))
       }
@@ -465,6 +536,7 @@ function menu(e: PointerEvent, objects: Item[], at: Point) {
   box.style.top = Math.max(4, Math.min(e.clientY, innerHeight - box.offsetHeight - 6)) + 'px'
 }
 document.addEventListener('pointerdown', e => {
+  if (!(e.target as Element).closest('.editor')) editor?.save()
   if (!(e.target as Element).closest('#context')) hideMenu()
   if (e.button === 2 && !(e.target as Element).closest('input,textarea')) e.preventDefault()
 }, true)
@@ -476,11 +548,11 @@ document.addEventListener('dragstart', e => {
 })
 $('undo').onclick = () => reverse('undo')
 $('redo').onclick = () => reverse('redo')
-$('help').onclick = help
+$('help').onclick = () => togglePanel($('help'), help)
 window.onblur = () => { pad.hold(false); hideMenu() }
 document.onkeyup = e => { if (e.code === 'Space') pad.hold(false) }
 document.onkeydown = e => {
-  if (dialogOpen() || e.altKey || e.isComposing || !active.board) return
+  if (editor || (e.target as Element)?.closest?.('textarea,input,select,.editor') || dialogOpen() || e.altKey || e.isComposing || !active.board) return
   const key = e.key.toLowerCase()
   const mod = e.ctrlKey || e.metaKey
   if (key === 'escape' && !$('context').hidden) { hideMenu(); return }
@@ -502,6 +574,10 @@ document.onkeydown = e => {
   if (mod) return
   if (key === 'escape') { pad.reset(); getSelection()?.removeAllRanges(); return }
   if (pad.busy()) return
+  if (items.length === 1 && obj.type === 'image' && e.shiftKey && ['l', 'r'].includes(key)) {
+    rotateImage(obj, key === 'r' ? 90 : -90)
+    return
+  }
   if (tools[key]) pad.setTool(tools[key])
   if (key === '7' || key === '?') help()
   if (key === ' ') { e.preventDefault(); pad.hold(true) }
@@ -526,7 +602,7 @@ document.onkeydown = e => {
     if (!active.jobs.size) shift(items, x * step, y * step)
   }
 }
-window.onbeforeunload = e => { if (active.jobs.size) { e.preventDefault(); e.returnValue = true } }
+window.onbeforeunload = e => { if (active.jobs.size || editor?.field.value.trim()) { e.preventDefault(); e.returnValue = true } }
 window.onpopstate = () => navigate(location.pathname.split('/')[2], false)
 window.onpageshow = e => { if (e.persisted) sync() }
 document.onvisibilitychange = () => {
