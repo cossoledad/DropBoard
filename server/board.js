@@ -39,8 +39,23 @@ export function geometry(input, old) {
   check(w >= 1 && w <= 10000 && h >= 1 && h <= 10000, '无效尺寸')
   const box = { x: coord(x), y: coord(y), w: coord(w), h: coord(h) }
   if (input.angle !== undefined) {
-    check(old?.type === 'image' && Number.isFinite(input.angle), '图片角度无效')
+    check(old && !old.parent && Number.isFinite(input.angle), '角度无效')
     box.angle = coord((input.angle % 360 + 360) % 360) % 360
+  }
+  if (input.scale !== undefined) {
+    check(old && !old.parent && old.type !== 'image' && Number.isFinite(input.scale) &&
+      input.scale >= .01 && input.scale <= 100, '缩放比例无效')
+    box.scale = input.scale
+  }
+  if (input.group !== undefined) {
+    check(old && !old.parent && (input.group === null ||
+      (typeof input.group === 'string' && /^[a-f0-9]{32}$/.test(input.group))), '编组无效')
+    box.group = input.group
+    box.groupAngle = 0
+  }
+  if (input.groupAngle !== undefined) {
+    check((input.group === undefined ? old?.group : input.group) && Number.isFinite(input.groupAngle), '编组角度无效')
+    box.groupAngle = coord((input.groupAngle % 360 + 360) % 360) % 360
   }
   if (input.mirror !== undefined) {
     check(old?.type === 'image' && typeof input.mirror === 'boolean', '图片方向无效')
@@ -80,11 +95,15 @@ function typography(input) {
   return style
 }
 
+export function validateText(text) {
+  check(typeof text === 'string' && text.trim() && text.length <= 50000, '文字不能为空或超过 50000 字')
+  return text
+}
+
 export function newObject(input) {
   const box = geometry(input)
   if (input.type === 'text') {
-    check(typeof input.text === 'string' && input.text.trim() && input.text.length <= 50000, '文字不能为空或超过 50000 字')
-    return { ...box, ...typography(input), type: 'text', text: input.text }
+    return { ...box, ...typography(input), type: 'text', text: validateText(input.text) }
   }
   const { points, color, parent, size, brush = 'line' } = input
   check(['line', 'pen', 'rect', 'arrow'].includes(brush))

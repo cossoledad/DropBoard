@@ -20,6 +20,15 @@ export function region(board: Board, image: Item | undefined, zoom: number, worl
   bg.add(new Option('纸色', '#f8f7f1'))
   bg.add(new Option('透明', ''))
   const host = image ? view.querySelector<HTMLElement>('[data-id="' + image.id + '"] .picture')! : view
+  if (!image) {
+    mask.classList.add('adjustable')
+    for (const edge of ['n', 'e', 's', 'w', 'nw', 'ne', 'sw', 'se']) {
+      const grip = el('div', 'grip ' + edge)
+      grip.dataset.edge = edge
+      grip.style.cursor = edge + '-resize'
+      mask.append(grip)
+    }
+  }
   host.append(mask)
   mask.hidden = true
   let area: Box | undefined
@@ -49,15 +58,36 @@ export function region(board: Board, image: Item | undefined, zoom: number, worl
     mask.hidden = false
     hint.hidden = true
     output.hidden = false
+    mask.classList.toggle('small', w < 48 || h < 48)
     Object.assign(mask.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' })
   }
   scale.onchange = update
   function point(p: Point) {
-    if (!image) return p
+    if (!image) return { x: Math.max(0, Math.min(view.clientWidth, p.x)), y: Math.max(0, Math.min(view.clientHeight, p.y)) }
     const q = localPoint(image, world(p))
     return { x: Math.max(0, Math.min(image.w, q.x)), y: Math.max(0, Math.min(image.h, q.y)) }
   }
-  function drag(start: Point) {
+  function adjust(start: Point, box: Box, edge: string) {
+    const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v))
+    const width = view.clientWidth, height = view.clientHeight
+    const minW = Math.min(16, box.w), minH = Math.min(16, box.h)
+    return { move(to: Point) {
+      const dx = to.x - start.x, dy = to.y - start.y
+      if (!edge) {
+        area = { ...box, x: clamp(box.x + dx, 0, width - box.w), y: clamp(box.y + dy, 0, height - box.h) }
+      } else {
+        const right = box.x + box.w, bottom = box.y + box.h
+        const x = edge.includes('w') ? clamp(box.x + dx, 0, right - minW) : box.x
+        const y = edge.includes('n') ? clamp(box.y + dy, 0, bottom - minH) : box.y
+        const x2 = edge.includes('e') ? clamp(right + dx, x + minW, width) : right
+        const y2 = edge.includes('s') ? clamp(bottom + dy, y + minH, height) : bottom
+        area = { x, y, w: x2 - x, h: y2 - y }
+      }
+      update()
+    } }
+  }
+  function drag(start: Point, node: Element) {
+    if (area && !image && mask.contains(node)) return adjust(start, area, (node as HTMLElement).dataset.edge ?? '')
     const p = point(start)
     fields.hidden = true
     area = undefined

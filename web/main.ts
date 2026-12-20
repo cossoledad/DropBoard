@@ -1,3 +1,4 @@
+import { isGroup } from './groups'
 import { envelope, reframe } from './geometry'
 import { align, ordered, reorder } from './layout'
 import { imagePng } from './export'
@@ -18,13 +19,14 @@ const mobile = matchMedia('(max-width: 700px), (pointer: coarse)')
 let recent = mobile.matches
 let active: Session
 const pad = canvas({
-  format, duplicate, align: (items, mode) => commit(align(items, mode)),
+  format, duplicate, group, commit, align: (items, mode) => commit(align(items, mode)),
   text: at => textInput(at), preview, remove, menu, shift, edit: obj => textInput(undefined, obj),
   move: (obj, to) => change(obj, to),
   stroke: mark => create(mark)
 })
 function status() {
   const { jobs, board, offline } = active
+  $<HTMLButtonElement>('upload').disabled = $<HTMLButtonElement>('add').disabled = !board
   const failed = Array.from(jobs).some(j => j.classList.contains('failed'))
   for (const side of ['undo', 'redo'] as const) {
     $<HTMLButtonElement>(side).disabled = !board || !!jobs.size || !active[side].length
@@ -275,6 +277,11 @@ function format(objects: Item[], style: Typography) {
     id: o.id, revision: o.revision, ...style, h: measureText(o.text, o.w, { ...o, ...style })
   })))
 }
+function group(objects: Item[], release: boolean) {
+  if (release ? !objects.some(o => o.group) : objects.length < 2 || isGroup(objects)) return
+  const group = release ? null : operation()
+  commit(objects.filter(o => !release || o.group).map(({ id, revision }) => ({ id, revision, group })))
+}
 function commit(changes: object[]) {
   if (!changes.length) return
   const session = active
@@ -383,7 +390,7 @@ async function dimensions(file: File) {
 }
 async function files(input: File[], at?: Point) {
   const session = active
-  if (!session.board) return
+  if (!session.board) { toast('白板尚未加载，请稍后重试'); return }
   for (const file of input) {
     if (file.size > session.board.fileLimit) { toast('文件超过 ' + formatSize(session.board.fileLimit)); continue }
     const [w, h] = /^image\/(png|jpeg|gif|webp|avif|heic)$/i.test(file.type) ? await dimensions(file) : [300, 82]
@@ -538,8 +545,9 @@ function paste(clip: Clip, at?: Point) {
     return api<Result>(pathFor(session.slug) + '/paste', 'POST', { source: clip.source, token, dx, dy, op })
   }, !at && (session.slug !== clip.source || recent))
 }
-function duplicate(objects: Item[]) {
-  paste(capture(objects))
+function duplicate(objects: Item[], delta?: Point) {
+  const clip = capture(objects)
+  paste(clip, delta && { x: clip.origin.x + delta.x, y: clip.origin.y + delta.y })
 }
 function nativeCopy(e: ClipboardEvent) {
   if (e.defaultPrevented || editor || recent || dialogOpen() || getSelection()?.toString() || pad.busy()) return
@@ -588,7 +596,8 @@ function help() {
     ['右转 · 左转图片', 'Shift + R · Shift + L'], ['微调 · 快移', '方向键 · Shift + 方向键'],
     ['正方形 · 约束箭头方向', '绘制时按 Shift'], ['撤销 · 重做', 'Ctrl + Z · Ctrl + Shift + Z'],
     ['重做', 'Ctrl + Y / Ctrl + R'], ['全选 · 删除', 'Ctrl + A · Delete'],
-    ['区域截图 · 临时关闭吸附', 'S · 拖动时按 Alt'],
+    ['区域截图 · 拖动复制', 'S · Alt 拖动'], ['临时关闭吸附', '拖动时按 Ctrl'],
+    ['编组 · 取消编组', 'Ctrl + G · Ctrl + Shift + G'], ['编辑文字', '双击文字'],
     ['复制 · 剪切 · 创建副本', 'Ctrl + C / X / D'], ['加粗 · 斜体 · 下划线', 'Ctrl + B / I / U'],
     ['下移 · 上移一层', 'Ctrl + [ / ]'], ['置底 · 置顶', 'Ctrl + Shift + [ / ]'],
     ['复制含标注图片', 'Ctrl + Shift + C'], ['仅粘贴文字', 'Ctrl + Shift + V'],
@@ -632,6 +641,8 @@ function menu(e: MouseEvent, objects: Item[], at: Point) {
       add('Copy', '复制', 'Ctrl C', () => copyItems(objects))
       add('Cut', '剪切', 'Ctrl X', () => copyItems(objects, true))
       add('Copy', '创建副本', 'Ctrl D', () => duplicate(objects))
+      if (objects.length > 1 && !isGroup(objects)) add('Group', '编组', 'Ctrl G', () => group(objects, false))
+      if (objects.some(o => o.group)) add('Ungroup', '取消编组', 'Ctrl Shift G', () => group(objects, true))
       if (clipboard) add('ClipboardPaste', '粘贴到这里', 'Ctrl V', () => paste(clipboard!, at))
       box.append(el('hr'))
     }
@@ -696,7 +707,7 @@ document.onkeyup = e => {
   if (e.code === 'KeyV') plainPaste = false
 }
 document.onkeydown = e => {
-  if (e.key === 'Escape' && pad.region()) { e.preventDefault(); pad.reset(); return }
+  if (e.key === 'Escape' && (pad.region() || pad.busy())) { e.preventDefault(); pad.reset(); return }
   if (editor || (e.target as Element)?.closest?.('textarea,input,select,.editor') || dialogOpen() || e.altKey || e.isComposing || !active.board) return
   const key = e.key.toLowerCase()
   const mod = e.ctrlKey || e.metaKey
@@ -727,6 +738,7 @@ document.onkeydown = e => {
       copyItems(items, key === 'x')
       return
     }
+    if (key === 'g') { e.preventDefault(); group(items, e.shiftKey); return }
     if (key === 'd') { e.preventDefault(); duplicate(items); return }
     if (['BracketLeft', 'BracketRight'].includes(e.code)) {
       e.preventDefault()

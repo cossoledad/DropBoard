@@ -123,18 +123,26 @@ main { position: relative; flex: 1; min-height: 0; overflow: hidden }
 .object { position: absolute; cursor: grab }
 .object:active { cursor: grabbing }
 
-.object.selected:not(.image), .object.selected .frame {
+.object.selected .face, .object.selected .frame, .selectionBounds {
   outline: calc(1px * var(--inverse)) solid #456e60; outline-offset: calc(3px * var(--inverse));
 }
-.object.file, .row { background: var(--paper); border: var(--hair) solid var(--line); padding: 16px; border-radius: 2px }
-.fileLabel, .object.file { display: flex; align-items: center; gap: 10px }
+.object:not(.image) { pointer-events: none }
+.object .face:not(.ink) { pointer-events: auto }
+.object .face { transform-origin: center; width: 100%; height: 100% }
+.object.selected .face { outline-width: calc(1px * var(--inverse) / var(--itemScale)); outline-offset: calc(3px * var(--inverse) / var(--itemScale)) }
+#world.multiple .object.selected :is(.face,.frame) { outline: none }
+#world.multiple:not(:has(.bound)) .object.selected :is(.face,.frame) { outline: calc(1px * var(--inverse)) dashed #456e607a; outline-offset: 0 }
+.selectionBounds { position: absolute; pointer-events: none; z-index: 1 }
+.selectionBounds :is(.turn,.resize) { pointer-events: auto }
+.fileFace, .row { background: var(--paper); border: var(--hair) solid var(--line); padding: 16px; border-radius: 2px }
+.fileLabel, .fileFace { display: flex; align-items: center; gap: 10px }
 .fileLabel { flex: 1; min-width: 0 }
 .fileLabel div { min-width: 0 }
 .fileLabel svg { width: 34px; height: 34px; color: var(--accent) }
 .fileLabel strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 550 }
 .textBody, .editor textarea { white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; font-size: 16px; line-height: 1.5; overflow: auto }
 .textBody.measure, .object.text .textBody, .editor textarea { padding: 8px 10px; width: 100% }
-.object.text .textBody { max-height: 100% }
+.object.text .textBody { max-height: 100%; cursor: inherit; user-select: none; -webkit-user-select: none }
 .object.editing { visibility: hidden }
 .controls { z-index: 2; transform: scale(var(--inverse)); transform-origin: top left; display: none; pointer-events: auto }
 .selected .controls { display: flex }
@@ -166,12 +174,12 @@ main { position: relative; flex: 1; min-height: 0; overflow: hidden }
 .broken { background: var(--paper); padding: 14px }
 .broken img { display: none }
 .resize, .turn { display: none }
-.selected .resize, .selected .turn {
+:is(.selected,.selectionBounds) :is(.resize,.turn) {
   position: absolute; width: 28px; height: 28px; transform: translate(50%,50%) scale(var(--inverse));
   bottom: 0; right: 0; cursor: nwse-resize; display: grid; place-items: center;
 }
 .resize:after, .turn:after { content: ''; width: 9px; height: 9px; border: 1px solid var(--accent); background: var(--paper) }
-.selected .turn { right: 50%; bottom: calc(-25px * var(--inverse)); cursor: grab }
+:is(.selected,.selectionBounds) .turn { right: 50%; bottom: calc(-25px * var(--inverse)); cursor: grab }
 .turn:before { content: ''; position: absolute; bottom: 19px; height: 16px; width: 1px; background: var(--accent) }
 .turn:after { border-radius: 50%; width: 11px; height: 11px }
 .turning:after {
@@ -294,10 +302,27 @@ input:focus, textarea:focus { border-color: var(--accent) }
 }
 .formatBar { display: flex; align-items: center; gap: 1px }
 .controls.multiBar { display: flex }
-.multiBar button:nth-child(3n+2) { border-left: var(--hair) solid var(--line); border-radius: 0 }
-.guide { position: absolute; pointer-events: none; opacity: .85; color: #bf613d }
-.guide.x { top: 0; bottom: 0; border-left: 1px dashed }
-.guide.y { left: 0; right: 0; border-top: 1px dashed }
+.multiBar button:nth-child(4), .multiBar button:nth-child(7), .multiBar button:nth-child(10) { border-left: var(--hair) solid var(--line); border-radius: 0 }
+.guides { position: absolute; inset: 0; pointer-events: none; overflow: hidden; color: #b65c3b }
+.guide, .interval { position: absolute }
+.guide.x { border-left: 1px dashed }
+.guide.y { border-top: 1px dashed }
+.interval { color: #86633e }
+.interval.equal { color: #b94828 }
+.interval.x { border-top: 1px solid }
+.interval.y { border-left: 1px solid }
+.interval:before, .interval:after { content: ''; position: absolute; background: currentColor }
+.interval.x:before, .interval.x:after { width: 1px; height: 7px; top: -4px }
+.interval.y:before, .interval.y:after { height: 1px; width: 7px; left: -4px }
+.interval.x:after { right: 0 }
+.interval.y:after { bottom: 0 }
+.interval span {
+  position: absolute; font: 11px/16px Consolas, monospace; white-space: nowrap;
+  padding: 0 4px; background: var(--paper); border-radius: 2px; box-shadow: 0 0 0 var(--hair) var(--line);
+}
+.interval.x span { left: 50%; top: -4px; transform: translate(-50%, -100%) }
+.interval.y span { left: 5px; top: 50%; transform: translateY(-50%) }
+.interval.equal span { color: white; background: #af5436 }
 #viewport:is([data-tool=crop],[data-tool=capture]) { cursor: crosshair }
 .mask {
   position: absolute; outline: 1px solid white; box-shadow: 0 0 0 2px var(--accent), 0 0 0 20000px #1a2c2955;
@@ -322,6 +347,19 @@ input:focus, textarea:focus { border-color: var(--accent) }
   .regionBar button { min-width: 30px; padding: 0 4px }
 }
 
-.guide:not(:empty) { font: 12px Consolas, monospace; padding: 5px; white-space: nowrap }
 @media (hover: hover) and (pointer: fine) { .controls .more { display: none } }
 @media (pointer: coarse) { .multiBar button { min-width: 29px; padding: 0 4px } }
+
+.mask.adjustable { cursor: move; pointer-events: auto }
+.grip { position: absolute; display: grid; place-items: center; transform: translate(-50%, -50%); width: 24px; height: 24px }
+.grip:is(.n,.s) { width: calc(100% - 24px) }
+.grip:is(.e,.w) { height: calc(100% - 24px) }
+.grip:is(.n,.s) { left: 50% }
+.grip:is(.e,.w) { top: 50% }
+.grip:is(.nw,.n,.ne) { top: 0 }
+.grip:is(.sw,.s,.se) { top: 100% }
+.grip:is(.nw,.w,.sw) { left: 0 }
+.grip:is(.ne,.e,.se) { left: 100% }
+.grip:after { content: ''; width: 7px; height: 7px; background: var(--paper); border: 1px solid var(--accent) }
+.mask.small .grip { width: 12px; height: 12px }
+.mask.small .grip:is(.n,.e,.s,.w) { display: none }

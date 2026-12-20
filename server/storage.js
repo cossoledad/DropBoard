@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { check, digest, geometry, newObject, randomSlug, validSlug } from './board.js'
+import { check, digest, geometry, validateText, randomSlug, validSlug } from './board.js'
 
 const decode = row => ({ id: row.id, ...JSON.parse(row.data), created: row.created, revision: row.revision })
 
@@ -189,6 +189,7 @@ export function openStore(config) {
     const clip = history.get(token)
     check(clip?.clip && clip.slug === source && find(source), '剪贴板已失效', 409)
     const created = Date.now()
+    const groups = new Map()
     const changes = clip.actions.map(({ rows, bytes }, index) => {
       const id = randomUUID()
       const copies = rows.map((r, i) => {
@@ -198,6 +199,10 @@ export function openStore(config) {
         else {
           Object.assign(obj, geometry({ x: obj.x + dx, y: obj.y + dy }, obj))
           obj.level = created * 1024 + index
+          if (obj.group) {
+            if (!groups.has(obj.group)) groups.set(obj.group, randomUUID().replaceAll('-', ''))
+            obj.group = groups.get(obj.group)
+          }
           if (attachment) obj.attachment = attachment
         }
         const data = JSON.stringify(obj)
@@ -265,7 +270,7 @@ export function openStore(config) {
             const obj = JSON.parse(old.data)
             if (!token && a.text !== undefined) {
               check(obj.type === 'text')
-              obj.text = newObject({ ...obj, text: a.text }).text
+              obj.text = validateText(a.text)
             }
             const data = token ? a.data : JSON.stringify({ ...obj, ...geometry(a, obj) })
             const diff = Buffer.byteLength(data) - Buffer.byteLength(old.data)

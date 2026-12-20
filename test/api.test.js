@@ -164,7 +164,14 @@ test('orientation is validated, reversible and stored independently of image byt
   assert.equal(obj.mirror, true)
   assert.deepEqual(await request('boards/desk/attachments/' + obj.attachment), png)
   const file = await upload('plainfile', Buffer.from('text'))
-  await request('boards/desk/objects/' + file.id, 'PATCH', { revision: 1, angle: 45 }, 400)
+  const card = 'boards/desk/objects/' + file.id
+  await request(card, 'PATCH', { revision: 1, scale: -2 }, 400)
+  await request(card, 'PATCH', { revision: 1, group: 'bad' }, 400)
+  await request(card, 'PATCH', { revision: 1, mirror: true }, 400)
+  await request(card, 'PATCH', { revision: 1, angle: 45, scale: 1.5 })
+  const rotated = (await desk()).objects.find(o => o.id === file.id)
+  assert.equal(rotated.angle, 45)
+  assert.equal(rotated.scale, 1.5)
 })
 
 test('cut and paste preserve text, cropped geometry and independent scoped originals in one undo step', async t => {

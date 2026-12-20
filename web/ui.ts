@@ -124,7 +124,7 @@ export const dialogOpen = () => dialog.open
 export type Box = { x: number; y: number; w: number; h: number }
 export type Typography = { fontSize?: number; bold?: boolean; italic?: boolean; underline?: boolean; color?: string }
 export type Item = Box & Orientation & Typography & {
-  level?: number; crop?: Box | null
+  level?: number; crop?: Box | null; group?: string | null; groupAngle?: number
   id: string; type: 'image' | 'file' | 'stroke' | 'text'; created: number; revision: number
   name: string; bytes: number; text: string; attachment: string
   parent?: string; brush?: Brush; points: number[][]; color: string; size: number; baseW: number; baseH: number

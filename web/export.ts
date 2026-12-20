@@ -37,29 +37,38 @@ function photo(ctx: Context, obj: Item, img: HTMLImageElement, marks: Item[]) {
 
 // Read the browser's actual line breaks, then typeset each line at output resolution.
 function text(ctx: Context, obj: Item) {
-  const body = $('world').querySelector<HTMLElement>('[data-id="' + obj.id + '"] .textBody')
-  if (!body?.firstChild) throw new Error('文字已变更')
+  const source = $('world').querySelector<HTMLElement>('[data-id="' + obj.id + '"] .textBody')
+  if (!source?.firstChild) throw new Error('文字已变更')
+  // Measure before rotation. Screen-space glyph positions aren't ordered by
+  // line once a group has been turned.
+  const body = source.cloneNode(true) as HTMLElement
+  body.classList.add('measure')
+  Object.assign(body.style, { transform: 'none', width: source.clientWidth + 'px', height: 'auto' })
+  document.body.append(body)
+  try { typeset(ctx, obj, body, source.scrollTop) }
+  finally { body.remove() }
+}
+function typeset(ctx: Context, obj: Item, body: HTMLElement, scroll: number) {
   const style = getComputedStyle(body)
   ctx.font = [style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily].join(' ')
   ctx.fillStyle = style.color
   ctx.textBaseline = 'middle'
   clip(ctx, obj)
   const line = parseFloat(style.lineHeight)
-  const range = document.createRange(), node = body.firstChild
-  const scale = body.getBoundingClientRect().width / obj.w
+  const range = document.createRange(), node = body.firstChild!
   function top(i: number) {
     range.setStart(node, i)
     range.setEnd(node, i + 1)
     return range.getBoundingClientRect().top
   }
   const str = node.textContent!
-  let y = 8 + line / 2 - body.scrollTop
+  let y = 8 + line / 2 - scroll
   for (let start = 0; start < str.length && y < obj.h + line / 2;) {
     const base = top(start)
     let low = start + 1, high = str.length
     while (low < high) {
       const mid = (low + high) >>> 1
-      if (top(mid) < base + line * scale / 2) low = mid + 1
+      if (top(mid) < base + line / 2) low = mid + 1
       else high = mid
     }
     if (y > -line / 2) {
@@ -92,7 +101,7 @@ function file(ctx: Context, obj: Item) {
 
 async function render(board: Board, box: Box, scale: number, bg: string, single?: Item, withInk = true) {
   const items = single ? [single] : ordered(board.objects).filter(o => {
-    const b = bounds(o), pad = o.size || 0
+    const b = bounds(o), pad = (o.size || 0) * (o.scale ?? 1)
     return b.x - pad < box.x + box.w && b.y - pad < box.y + box.h &&
       b.x + b.w + pad > box.x && b.y + b.h + pad > box.y
   })
@@ -117,6 +126,12 @@ async function render(board: Board, box: Box, scale: number, bg: string, single?
     for (const o of items) {
       ctx.save()
       ctx.translate(o.x, o.y)
+      if (o.type !== 'image' && (o.angle || o.scale)) {
+        ctx.translate(o.w / 2, o.h / 2)
+        ctx.rotate((o.angle ?? 0) * Math.PI / 180)
+        ctx.scale(o.scale ?? 1, o.scale ?? 1)
+        ctx.translate(-o.w / 2, -o.h / 2)
+      }
       if (o.type === 'stroke') stroke(ctx, o)
       if (o.type === 'text') text(ctx, o)
       if (o.type === 'file') file(ctx, o)
