@@ -1,6 +1,6 @@
 import { bounds, full } from './geometry'
 import { ordered } from './layout'
-import { trace } from './pen'
+import { dashPattern, trace } from './pen'
 import { $, attachmentPath, el, formatSize, toast, type Board, type Box, type Item } from './ui'
 
 type Context = CanvasRenderingContext2D
@@ -14,7 +14,11 @@ function stroke(ctx: Context, obj: Item) {
   ctx.lineWidth = obj.size
   ctx.lineCap = ctx.lineJoin = 'round'
   if (obj.brush === 'pen') ctx.fill(path)
-  else ctx.stroke(path)
+  else {
+    if (obj.fill) { ctx.fillStyle = obj.fill; ctx.fill(path) }
+    ctx.setLineDash(dashPattern(obj))
+    ctx.stroke(path)
+  }
 }
 function clip(ctx: Context, obj: Item) {
   ctx.beginPath()

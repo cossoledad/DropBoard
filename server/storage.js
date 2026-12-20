@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { check, digest, geometry, validateText, randomSlug, validSlug } from './board.js'
+import { check, digest, geometry, groupFields, groupPath, validateText, randomSlug, validSlug } from './board.js'
 
 const decode = row => ({ id: row.id, ...JSON.parse(row.data), created: row.created, revision: row.revision })
 
@@ -104,7 +104,11 @@ export function openStore(config) {
           check(previous.fingerprint === fingerprint, '操作 ID 已被使用', 409)
           return { id: previous.object, undo: history.has(previous.object) ? previous.object : null }
         }
-        if (obj.parent) check(decode(row(slug, obj.parent)).type === 'image', '标注必须关联图片')
+        if (obj.parent) {
+          const image = decode(row(slug, obj.parent))
+          check(image.type === 'image', '标注必须关联图片')
+          check(!image.locked, '图片已锁定', 409)
+        }
         const id = randomUUID()
         const data = JSON.stringify(file ? { ...obj, attachment: file } : obj)
         const cost = Buffer.byteLength(data) + (bytes?.length ?? 0) + 256
@@ -152,7 +156,8 @@ export function openStore(config) {
   // Keep clipboard snapshots separate from undo tokens, under the same memory limit.
   // Only the server builds rows for restoration. A client supplies ids and revisions.
   function capture(slug, input) {
-    const { items, cut, op } = input
+    const { items, cut, op, depth = 0 } = input
+    check(Number.isInteger(depth) && depth >= 0 && depth <= 32)
     const key = 'cut:' + slug + ':' + op
     if (cut) {
       check(typeof op === 'string' && /^[a-f0-9]{32}$/.test(op))
@@ -176,11 +181,12 @@ export function openStore(config) {
     const result = cut ? batch(slug, items.map(({ id, revision }) => ({ id, revision, remove: true }))) : {}
     const token = remember(slug, actions)
     history.get(token).clip = true
+    history.get(token).depth = depth
     const reply = { ...result, token }
     if (cut) remember(slug, [], key, reply)
     return reply
   }
-  function paste(slug, { source, token, dx, dy, op }) {
+  function paste(slug, { source, token, dx, dy, op, into = [] }) {
     check(typeof op === 'string' && /^[a-f0-9]{32}$/.test(op) && Number.isFinite(dx) && Number.isFinite(dy))
     check(find(slug), '板已失效', 404)
     const key = 'paste:' + slug + ':' + op
@@ -189,6 +195,7 @@ export function openStore(config) {
     const clip = history.get(token)
     check(clip?.clip && clip.slug === source && find(source), '剪贴板已失效', 409)
     const created = Date.now()
+    groupFields(into)
     const groups = new Map()
     const changes = clip.actions.map(({ rows, bytes }, index) => {
       const id = randomUUID()
@@ -199,10 +206,12 @@ export function openStore(config) {
         else {
           Object.assign(obj, geometry({ x: obj.x + dx, y: obj.y + dy }, obj))
           obj.level = created * 1024 + index
-          if (obj.group) {
-            if (!groups.has(obj.group)) groups.set(obj.group, randomUUID().replaceAll('-', ''))
-            obj.group = groups.get(obj.group)
-          }
+          const copied = groupPath(obj).slice(clip.depth).map(({ id, angle }) => {
+            if (!groups.has(id)) groups.set(id, randomUUID().replaceAll('-', ''))
+            return { id: groups.get(id), angle }
+          })
+          if (obj.group || into.length) Object.assign(obj, groupFields([...into, ...copied]))
+          if (obj.locked) obj.locked = false
           if (attachment) obj.attachment = attachment
         }
         const data = JSON.stringify(obj)
@@ -232,7 +241,7 @@ export function openStore(config) {
           if ((token || pasting) && a.rows) {
             const root = a.rows[0]
             check(!get('SELECT id FROM objects WHERE id=?', root.id), conflict, 409)
-            if (root.parent) row(slug, root.parent)
+            if (root.parent) check(!decode(row(slug, root.parent)).locked, '图片已锁定', 409)
             if (root.attachment) {
               const obj = JSON.parse(root.data)
               writeFileSync(join(files, root.attachment), a.bytes, { flag: 'wx', flush: true })
@@ -249,6 +258,12 @@ export function openStore(config) {
           }
           const old = row(slug, a.id)
           check(token ? old.data === a.expected : old.revision === a.revision, conflict, 409)
+          if (!token) {
+            const locked = JSON.parse(old.data).locked
+            if (locked) check(a.locked === false && !a.remove &&
+              Object.keys(a).every(k => ['id', 'revision', 'locked', 'remove'].includes(k)), '对象已锁定', 409)
+          }
+          if (old.parent) check(!decode(row(slug, old.parent)).locked, '图片已锁定', 409)
           if (a.remove === true) {
             const children = all('SELECT * FROM objects WHERE board=? AND parent=? ORDER BY created,rowid', slug, a.id)
             if (token) check(JSON.stringify(children.map(r => r.data)) === JSON.stringify(a.children), conflict, 409)

@@ -34,11 +34,11 @@ export const alignments = [
   ['Across', '水平等间距'], ['Down', '垂直等间距']
 ] as const
 
-export function align(items: Item[], mode: number) {
+export function align(items: Item[], mode: number, depth = 0) {
   const all = envelope(items)
   const horizontal = mode < 3 || mode === 6
   const [axis, size] = horizontal ? ['x', 'w'] as const : ['y', 'h'] as const
-  const rows = units(items).map(members => ({ members, b: envelope(members) })).sort((a, b) => a.b[axis] - b.b[axis])
+  const rows = units(items, depth).map(members => ({ members, b: envelope(members) })).sort((a, b) => a.b[axis] - b.b[axis])
   if (rows.length < 2) return []
   const gap = (all[size] - rows.reduce((n, r) => n + r.b[size], 0)) / (rows.length - 1)
   let cursor = all[axis]
@@ -139,6 +139,7 @@ export function magnets(targets: Box[], radius: number) {
     return { from, to }
   }
   return {
+    point(box: Box) { return [closest('x', [box.x]), closest('y', [box.y])] },
     drag(box: Box) { return [moveAxis(box, 'x'), moveAxis(box, 'y')] },
     intervals, extent,
     resize(obj: OrientedBox, box: Box) {

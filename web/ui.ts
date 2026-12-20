@@ -1,6 +1,7 @@
 import { full, bounds, type Orientation } from './geometry'
 import { icon, type Icon } from './icons'
-import { trace, type Mark, type Brush } from './pen'
+import type { Group } from './groups'
+import { trace, dashPattern, type LineStyle, type Mark, type Brush } from './pen'
 export { icon }
 export const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') {
@@ -124,6 +125,7 @@ export const dialogOpen = () => dialog.open
 export type Box = { x: number; y: number; w: number; h: number }
 export type Typography = { fontSize?: number; bold?: boolean; italic?: boolean; underline?: boolean; color?: string }
 export type Item = Box & Orientation & Typography & {
+  locked?: boolean; subgroups?: Group[]; fill?: string | null; dash?: LineStyle
   level?: number; crop?: Box | null; group?: string | null; groupAngle?: number
   id: string; type: 'image' | 'file' | 'stroke' | 'text'; created: number; revision: number
   name: string; bytes: number; text: string; attachment: string
@@ -166,6 +168,8 @@ export function ink(obj: Mark, id?: string) {
   else {
     path.setAttribute('stroke', obj.color)
     path.setAttribute('stroke-width', String(obj.size))
+    if (obj.fill) path.setAttribute('fill', obj.fill)
+    if (obj.dash && obj.dash !== 'solid') path.setAttribute('stroke-dasharray', dashPattern(obj).join(' '))
   }
   if (id) path.dataset.id = id
   return path

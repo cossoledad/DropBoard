@@ -34,6 +34,37 @@ function coord(n) {
   check(Number.isFinite(n) && Math.abs(n) <= 1e6, '坐标超出范围')
   return Math.round(n * 1000) / 1000
 }
+// Preserve the original outer group fields so existing boards need no migration.
+export function groupPath(obj) {
+  return obj.group ? [{ id: obj.group, angle: obj.groupAngle ?? 0 }, ...(obj.subgroups ?? [])] : []
+}
+export function groupFields(groups) {
+  check(Array.isArray(groups) && groups.length <= 32, '最多支持 32 层编组')
+  const seen = new Set()
+  const path = groups.map(entry => {
+    check(typeof entry?.id === 'string' && /^[a-f0-9]{32}$/.test(entry.id) && !seen.has(entry.id) &&
+      Number.isFinite(entry.angle), '编组无效')
+    seen.add(entry.id)
+    return { id: entry.id, angle: coord((entry.angle % 360 + 360) % 360) % 360 }
+  })
+  return { group: path[0]?.id ?? null, groupAngle: path[0]?.angle ?? 0, subgroups: path.slice(1) }
+}
+
+function strokeStyle(input, brush) {
+  const { color, size, fill, dash } = input
+  const valid = c => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)
+  check(valid(color) && Number.isInteger(size) && size >= 1 && size <= 32, '描边无效')
+  const style = { color, size }
+  if (fill !== undefined) {
+    check(['rect', 'ellipse'].includes(brush) && (fill === null || valid(fill)), '填充无效')
+    style.fill = fill
+  }
+  if (dash !== undefined) {
+    check(brush !== 'pen' && ['solid', 'dashed', 'dotted'].includes(dash), '线型无效')
+    style.dash = dash
+  }
+  return style
+}
 export function geometry(input, old) {
   const { x, y, w, h } = { ...old, ...input }
   check(w >= 1 && w <= 10000 && h >= 1 && h <= 10000, '无效尺寸')
@@ -47,16 +78,21 @@ export function geometry(input, old) {
       input.scale >= .01 && input.scale <= 100, '缩放比例无效')
     box.scale = input.scale
   }
-  if (input.group !== undefined) {
-    check(old && !old.parent && (input.group === null ||
-      (typeof input.group === 'string' && /^[a-f0-9]{32}$/.test(input.group))), '编组无效')
-    box.group = input.group
-    box.groupAngle = 0
-  }
-  if (input.groupAngle !== undefined) {
-    check((input.group === undefined ? old?.group : input.group) && Number.isFinite(input.groupAngle), '编组角度无效')
+  if (input.groups !== undefined) {
+    check(!old?.parent && !input.parent, '标注跟随原图编组')
+    Object.assign(box, groupFields(input.groups))
+  } else if (input.group !== undefined) {
+    check(old && !old.parent)
+    Object.assign(box, groupFields(input.group === null ? [] : [{ id: input.group, angle: 0 }]))
+  } else if (input.groupAngle !== undefined) {
+    check(old?.group && Number.isFinite(input.groupAngle))
     box.groupAngle = coord((input.groupAngle % 360 + 360) % 360) % 360
   }
+  if (input.locked !== undefined) {
+    check(old && !old.parent && typeof input.locked === 'boolean', '锁定状态无效')
+    box.locked = input.locked
+  }
+  if (old?.type === 'stroke') Object.assign(box, strokeStyle({ ...old, ...input }, old.brush))
   if (input.mirror !== undefined) {
     check(old?.type === 'image' && typeof input.mirror === 'boolean', '图片方向无效')
     box.mirror = input.mirror
@@ -105,13 +141,13 @@ export function newObject(input) {
   if (input.type === 'text') {
     return { ...box, ...typography(input), type: 'text', text: validateText(input.text) }
   }
-  const { points, color, parent, size, brush = 'line' } = input
-  check(['line', 'pen', 'rect', 'arrow'].includes(brush))
+  const { points, parent, brush = 'line' } = input
+  check(['line', 'pen', 'rect', 'ellipse', 'arrow'].includes(brush))
   check(input.type === 'stroke' && Array.isArray(points) && points.length > 0 && points.length <= 8000, '笔迹无效或过长')
-  check(typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) && Number.isInteger(size) && size >= 1 && size <= 32)
+  if (brush === 'ellipse') check(points.length === 2, '椭圆需要两个端点')
   check(parent == null || typeof parent === 'string')
   return {
-    ...box, type: 'stroke', parent: parent || null, color, size, brush,
+    ...box, type: 'stroke', parent: parent || null, ...strokeStyle(input, brush), brush,
     points: points.map(p => {
       check(Array.isArray(p) && (p.length === 2 || (brush === 'pen' && p.length === 3 && p[2] >= 0 && p[2] <= 1)))
       return p.map(coord)

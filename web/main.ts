@@ -1,4 +1,4 @@
-import { isGroup } from './groups'
+import { groupAt, groupPath, isGroup } from './groups'
 import { envelope, reframe } from './geometry'
 import { align, ordered, reorder } from './layout'
 import { imagePng } from './export'
@@ -19,7 +19,7 @@ const mobile = matchMedia('(max-width: 700px), (pointer: coarse)')
 let recent = mobile.matches
 let active: Session
 const pad = canvas({
-  format, duplicate, group, commit, align: (items, mode) => commit(align(items, mode)),
+  format, duplicate, group, lock, commit, align: (items, mode) => commit(align(items, mode, pad.depth())),
   text: at => textInput(at), preview, remove, menu, shift, edit: obj => textInput(undefined, obj),
   move: (obj, to) => change(obj, to),
   stroke: mark => create(mark)
@@ -48,7 +48,7 @@ function show(recentMode: boolean) {
   $('list').hidden = $('add').hidden = !recent
   $('viewport').hidden = $('tools').hidden = $('zoom').hidden = recent
   $('hint').textContent = recent ? '暂无内容' : '双击写字 · 粘贴或拖入文件'
-  pad.reset()
+  pad.reset(true)
   render()
 }
 function render() {
@@ -74,7 +74,8 @@ function renderList(board: Board) {
     if (obj.type === 'text') {
       const body = styleText(el('div', 'textBody', obj.text), obj)
       row.append(body)
-      tools.append(button('Edit', '编辑文字', () => textInput(undefined, obj)), button('Copy', '复制', () => copy(obj.text, body), true))
+      if (!obj.locked) tools.append(button('Edit', '编辑文字', () => textInput(undefined, obj)))
+      tools.append(button('Copy', '复制', () => copy(obj.text, body), true))
     } else if (obj.type === 'file') {
       row.append(fileLabel(obj))
       tools.append(download(board.slug, obj, '下载'))
@@ -82,13 +83,15 @@ function renderList(board: Board) {
       const pic = galleryPicture(board, obj)
       pic.onclick = () => preview(obj)
       row.append(pic)
-      tools.append(button('Rotate', '右转 90°', () => rotateImage(obj, 90)), button('Pencil', '标注', () => focus(obj, true), true), download(board.slug, obj, '原图'))
+      if (!obj.locked) tools.append(button('Rotate', '右转 90°', () => rotateImage(obj, 90)), button('Pencil', '标注', () => focus(obj, true), true))
+      tools.append(download(board.slug, obj, '原图'))
     } else {
-      row.append(el('strong', '', '自由笔迹'))
+      const brush = obj.brush ?? 'pen'
+      row.append(el('strong', '', { rect: '矩形', ellipse: '椭圆', line: '直线', arrow: '箭头', pen: '自由笔迹' }[brush]))
       tools.append(button('Scan', '在画布查看', () => focus(obj), true))
     }
     const trash = button('Trash2', '删除', () => remove([obj], trash))
-    tools.append(trash)
+    tools.append(obj.locked ? button('Unlock', '解锁', () => lock([obj])) : trash)
     row.append(tools)
     list.append(row)
   }
@@ -104,7 +107,8 @@ function preview(obj: Item) {
   const pic = galleryPicture(board, obj, true)
   panel.parentElement!.style.setProperty('--image-ratio', pic.style.getPropertyValue('--ratio'))
   const footer = el('div', 'footer')
-  footer.append(button('Pencil', '标注', () => focus(obj, true), true),
+  if (!obj.locked) footer.append(button('Pencil', '标注', () => focus(obj, true), true))
+  footer.append(
     button('Copy', '复制含标注图片', () => imagePng(board, obj, true)),
     button('Download', '下载含标注图片', () => imagePng(board, obj, false)), download(board.slug, obj, '下载原图'))
   panel.append(pic, footer)
@@ -256,6 +260,7 @@ function task(session: Session, label: string, work: (progress: (n: number) => v
 }
 function create(obj: object, box?: Box, refit = !!box) {
   const session = active, op = operation()
+  if (pad.depth() && !('parent' in obj && obj.parent)) obj = { ...obj, groups: pad.into() }
   task(session, '保存中', () => api<Result>(pathFor(session.slug) + '/objects', 'POST', obj, { 'X-Operation': op }), refit, box)
 }
 function rotateImage(obj: Item, degrees: number) {
@@ -277,10 +282,26 @@ function format(objects: Item[], style: Typography) {
     id: o.id, revision: o.revision, ...style, h: measureText(o.text, o.w, { ...o, ...style })
   })))
 }
+function lock(items: Item[]) {
+  const locked = !items.some(o => o.locked)
+  commit(items.filter(o => !o.parent && !!o.locked !== locked).map(({ id, revision }) => ({ id, revision, locked })))
+}
 function group(objects: Item[], release: boolean) {
-  if (release ? !objects.some(o => o.group) : objects.length < 2 || isGroup(objects)) return
-  const group = release ? null : operation()
-  commit(objects.filter(o => !release || o.group).map(({ id, revision }) => ({ id, revision, group })))
+  const depth = pad.depth()
+  if (objects.some(o => o.locked)) return
+  if (!release && (objects.length < 2 || isGroup(objects, depth))) return
+  if (!release && objects.some(o => groupPath(o).length >= 32)) return toast('最多支持 32 层编组')
+  const id = operation()
+  commit(objects.filter(o => !release || groupAt(o, depth)).map(o => {
+    const groups = groupPath(o)
+    if (release) groups.splice(depth, 1)
+    else groups.splice(depth, 0, { id, angle: 0 })
+    return { id: o.id, revision: o.revision, groups }
+  }))
+}
+function layerOrder(objects: Item[], up: boolean, end: boolean) {
+  if (objects.some(o => o.locked)) return
+  commit(reorder(pad.members().filter(o => !o.locked), objects, up, end))
 }
 function commit(changes: object[]) {
   if (!changes.length) return
@@ -291,7 +312,7 @@ function shift(objects: Item[], dx: number, dy: number) {
   batch(objects, { x: dx, y: dy })
 }
 function remove(objects: Item[], source?: HTMLElement) {
-  if (!objects.length) return
+  if (!objects.length || objects.some(o => o.locked)) return
   if (objects.every(o => o.type === 'stroke') || (objects.length === 1 && objects[0].type === 'text')) return batch(objects)
   const trigger = source ?? document.querySelector<HTMLElement>('#world:not(.multiple) .selected .controls button[title="删除"]') ?? $('remove')
   const panel = popover(trigger, 'confirm')
@@ -391,12 +412,13 @@ async function dimensions(file: File) {
 async function files(input: File[], at?: Point) {
   const session = active
   if (!session.board) { toast('白板尚未加载，请稍后重试'); return }
+  const groups = pad.into()
   for (const file of input) {
     if (file.size > session.board.fileLimit) { toast('文件超过 ' + formatSize(session.board.fileLimit)); continue }
     const [w, h] = /^image\/(png|jpeg|gif|webp|avif|heic)$/i.test(file.type) ? await dimensions(file) : [300, 82]
     if (active !== session) return
     const box = pad.place(w, h, at, session.reserved)
-    const headers = { 'X-Operation': operation(), 'X-File-Name': encodeURIComponent(file.name), 'X-Geometry': JSON.stringify(box) }
+    const headers = { 'X-Operation': operation(), 'X-File-Name': encodeURIComponent(file.name), 'X-Geometry': JSON.stringify(groups.length ? { ...box, groups } : box) }
     task(session, '上传中 · ' + file.name, progress => sendFile(pathFor(session.slug) + '/uploads', file, headers, progress), true, box)
     if (at) at = { x: at.x, y: at.y + h + 20 }
   }
@@ -492,10 +514,10 @@ const clipType = 'application/x-dropboard'
 function capture(objects: Item[], cut = false): Clip {
   const session = active
   const items = ordered(objects).map(({ id, revision }) => ({ id, revision }))
-  const op = operation()
+  const op = operation(), depth = pad.depth()
   const clip: Clip = { source: session.slug, marker: operation(), origin: envelope(objects), count: 0, ready: request() }
   function request() {
-    return api<Result & { token: string }>(pathFor(session.slug) + '/capture', 'POST', { items, cut, op })
+    return api<Result & { token: string }>(pathFor(session.slug) + '/capture', 'POST', { items, cut, op, depth })
   }
   if (cut) {
     let first = true
@@ -509,6 +531,7 @@ function capture(objects: Item[], cut = false): Clip {
 }
 function copyItems(objects: Item[], cut = false, event?: ClipboardEvent) {
   const session = active
+  if (cut && objects.some(o => o.locked)) return
   const last = clipboard
   const clip = clipboard = capture(objects, cut)
   const plain = objects.map(o => o.text ?? o.name ?? '笔迹').join('\n')
@@ -537,12 +560,13 @@ function copyItems(objects: Item[], cut = false, event?: ClipboardEvent) {
 }
 function paste(clip: Clip, at?: Point) {
   const session = active, op = operation()
+  const into = pad.into()
   const offset = 24 * ++clip.count
   const dx = at ? at.x - clip.origin.x : offset
   const dy = at ? at.y - clip.origin.y : offset
   task(session, '粘贴中', async () => {
     const { token } = await clip.ready
-    return api<Result>(pathFor(session.slug) + '/paste', 'POST', { source: clip.source, token, dx, dy, op })
+    return api<Result>(pathFor(session.slug) + '/paste', 'POST', { source: clip.source, token, dx, dy, op, into })
   }, !at && (session.slug !== clip.source || recent))
 }
 function duplicate(objects: Item[], delta?: Point) {
@@ -582,21 +606,23 @@ document.ondrop = e => {
   if (!dialogOpen() && e.dataTransfer) files(Array.from(e.dataTransfer.files), recent ? undefined : pad.at(e))
 }
 const tools: Record<string, string> = {
-  '1': 'hand', h: 'hand', '2': 'select', v: 'select', '3': 'rect', r: 'rect',
+  '1': 'hand', h: 'hand', '2': 'select', v: 'select', '3': 'rect', r: 'rect', o: 'ellipse', l: 'line',
   '4': 'pen', p: 'pen', b: 'pen', '5': 'text', t: 'text', '6': 'arrow', a: 'arrow', e: 'erase', s: 'capture'
 }
 function help() {
   const panel = popover($('help'), 'shortcuts')
   for (const [label, key] of [
     ['平移 · 选择 · 矩形', '1 H  ·  2 V  ·  3 R'], ['钢笔 · 文字 · 箭头', '4 P  ·  5 T  ·  6 A'],
+    ['椭圆 · 直线 · 锁定或解锁', 'O · L · K'], ['进入编组 · 退出一层', '双击或 Enter · Esc'],
     ['擦除笔迹 · 调节粗细', 'E  ·  [  ]'], ['框选 · 加选', '拖动空白处 · Shift'],
     ['平移画布', '空格拖动 / 右拖 / 滚轮'], ['缩放 · 原始大小', 'Ctrl + 滚轮 · 0'],
     ['显示全部 · 聚焦所选', 'F · Shift + F'], ['添加文字 · 居中图片', '双击空白处 · 双击图片'],
     ['编辑文字 · 预览图片', 'Enter'], ['保存 · 换行', 'Enter · Shift + Enter'],
     ['右转 · 左转图片', 'Shift + R · Shift + L'], ['微调 · 快移', '方向键 · Shift + 方向键'],
-    ['正方形 · 约束箭头方向', '绘制时按 Shift'], ['撤销 · 重做', 'Ctrl + Z · Ctrl + Shift + Z'],
+    ['正方形 · 正圆 · 45° 方向', '绘制时按 Shift'], ['撤销 · 重做', 'Ctrl + Z · Ctrl + Shift + Z'],
     ['重做', 'Ctrl + Y / Ctrl + R'], ['全选 · 删除', 'Ctrl + A · Delete'],
-    ['区域截图 · 拖动复制', 'S · Alt 拖动'], ['临时关闭吸附', '拖动时按 Ctrl'],
+    ['水平 · 垂直居中', '多选后 Shift + H / V'], ['横向 · 纵向等距', '多选后 Shift + X / Y'],
+    ['限制移动方向', '拖动中按 Shift'], ['区域截图 · 拖动复制', 'S · Alt 拖动'], ['临时关闭吸附', '拖动时按 Ctrl'],
     ['编组 · 取消编组', 'Ctrl + G · Ctrl + Shift + G'], ['编辑文字', '双击文字'],
     ['复制 · 剪切 · 创建副本', 'Ctrl + C / X / D'], ['加粗 · 斜体 · 下划线', 'Ctrl + B / I / U'],
     ['下移 · 上移一层', 'Ctrl + [ / ]'], ['置底 · 置顶', 'Ctrl + Shift + [ / ]'],
@@ -627,7 +653,7 @@ function menu(e: MouseEvent, objects: Item[], at: Point) {
       box.hidden = false
     })
   }
-  const obj = objects[0]
+  const obj = objects[0], frozen = objects.some(o => o.locked), depth = pad.depth()
   if (!obj) {
     if (clipboard) add('ClipboardPaste', '粘贴到这里', 'Ctrl V', () => paste(clipboard!, at))
     add('Camera', '区域截图', 'S', () => pad.setTool('capture'))
@@ -639,43 +665,47 @@ function menu(e: MouseEvent, objects: Item[], at: Point) {
   } else {
     if (!obj.parent) {
       add('Copy', '复制', 'Ctrl C', () => copyItems(objects))
-      add('Cut', '剪切', 'Ctrl X', () => copyItems(objects, true))
+      if (!frozen) add('Cut', '剪切', 'Ctrl X', () => copyItems(objects, true))
       add('Copy', '创建副本', 'Ctrl D', () => duplicate(objects))
-      if (objects.length > 1 && !isGroup(objects)) add('Group', '编组', 'Ctrl G', () => group(objects, false))
-      if (objects.some(o => o.group)) add('Ungroup', '取消编组', 'Ctrl Shift G', () => group(objects, true))
+      if (isGroup(objects, depth)) add('Expand', '进入编组', 'Enter', () => pad.enter(obj))
+      add(frozen ? 'Unlock' : 'Lock', frozen ? '解锁' : '锁定', 'K', () => lock(objects))
+      if (!frozen && objects.length > 1 && !isGroup(objects, depth)) add('Group', '编组', 'Ctrl G', () => group(objects, false))
+      if (!frozen && objects.some(o => groupAt(o, depth))) add('Ungroup', '取消编组', 'Ctrl Shift G', () => group(objects, true))
       if (clipboard) add('ClipboardPaste', '粘贴到这里', 'Ctrl V', () => paste(clipboard!, at))
       box.append(el('hr'))
     }
     if (objects.length === 1) {
       if (obj.type === 'text') {
-        add('Edit', '编辑文字', 'Enter', () => textInput(undefined, obj))
+        if (!frozen) add('Edit', '编辑文字', 'Enter', () => textInput(undefined, obj))
         add('Copy', '仅复制文字', '', () => copy(obj.text, document.querySelector<HTMLElement>('.object.selected .textBody')!))
       }
       if (obj.type === 'image') {
         add('Copy', '复制图片', '', () => imagePng(active.board!, obj, true, false))
         add('Copy', '复制含标注图片', '⇧ Ctrl C', () => imagePng(active.board!, obj, true))
         add('Download', '下载含标注图片', '', () => imagePng(active.board!, obj, false))
-        add('Crop', '裁剪', '', () => pad.setTool('crop', obj))
-        if (obj.crop) add('RefreshCw', '还原裁剪', '', () => change(obj, reframe(obj, null)))
-        submenu('Rotate', '旋转与翻转', '›', () => {
-          add('Rotate', '右转 90°', 'Shift R', () => rotateImage(obj, 90))
-          add('Rotate', '左转 90°', 'Shift L', () => rotateImage(obj, -90))
-          add('Mirror', '水平翻转', '', () => change(obj, { mirror: !obj.mirror }))
-          if (obj.angle || obj.mirror) add('RefreshCw', '还原方向', '', () => change(obj, { angle: 0, mirror: false }))
-        })
+        if (!frozen) {
+          add('Crop', '裁剪', '', () => pad.setTool('crop', obj))
+          if (obj.crop) add('RefreshCw', '还原裁剪', '', () => change(obj, reframe(obj, null)))
+          submenu('Rotate', '旋转与翻转', '›', () => {
+            add('Rotate', '右转 90°', 'Shift R', () => rotateImage(obj, 90))
+            add('Rotate', '左转 90°', 'Shift L', () => rotateImage(obj, -90))
+            add('Mirror', '水平翻转', '', () => change(obj, { mirror: !obj.mirror }))
+            if (obj.angle || obj.mirror) add('RefreshCw', '还原方向', '', () => change(obj, { angle: 0, mirror: false }))
+          })
+        }
         add('Image', '预览图片', 'Enter', () => preview(obj))
-        add('Pencil', '标注', 'P', () => focus(obj, true))
+        if (!frozen) add('Pencil', '标注', 'P', () => focus(obj, true))
       }
       if (obj.attachment) add('Download', '下载原件', '', () => download(active.slug, obj).click())
     }
-    if (!obj.parent) submenu('LayoutDashboard', '对象层级', '›', () => {
+    if (!frozen && !obj.parent) submenu('LayoutDashboard', '对象层级', '›', () => {
       for (const [i, label] of ['下移一层', '上移一层', '置于底层', '置于顶层'].entries()) {
         add('LayoutDashboard', label, (i >= 2 ? 'Ctrl Shift ' : 'Ctrl ') + (i % 2 ? ']' : '['),
-          () => commit(reorder(active.board!.objects, objects, !!(i % 2), i >= 2)))
+          () => layerOrder(objects, !!(i % 2), i >= 2))
       }
     })
     if (!obj.parent && obj.type !== 'image') add('Expand', '聚焦所选', 'Shift F', () => pad.fit(objects, 2))
-    add('Trash2', objects.length > 1 ? '删除 ' + objects.length + ' 项' : '删除', 'Del', () => remove(objects))
+    if (!frozen) add('Trash2', objects.length > 1 ? '删除 ' + objects.length + ' 项' : '删除', 'Del', () => remove(objects))
   }
   if (!obj) {
     box.append(el('hr'))
@@ -738,11 +768,15 @@ document.onkeydown = e => {
       copyItems(items, key === 'x')
       return
     }
+    if (items.some(o => o.locked) && (['g', 'b', 'i', 'u'].includes(key) || e.code.startsWith('Bracket'))) {
+      e.preventDefault()
+      return
+    }
     if (key === 'g') { e.preventDefault(); group(items, e.shiftKey); return }
     if (key === 'd') { e.preventDefault(); duplicate(items); return }
     if (['BracketLeft', 'BracketRight'].includes(e.code)) {
       e.preventDefault()
-      commit(reorder(active.board.objects, items, e.code === 'BracketRight', e.shiftKey))
+      layerOrder(items, e.code === 'BracketRight', e.shiftKey)
       return
     }
     const text = items.find(o => o.type === 'text')
@@ -754,8 +788,22 @@ document.onkeydown = e => {
     }
   }
   if (mod) return
-  if (key === 'escape') { pad.reset(); getSelection()?.removeAllRanges(); return }
+  if (key === 'escape') {
+    if (!pad.leave()) pad.reset()
+    getSelection()?.removeAllRanges()
+    return
+  }
   if (pad.busy()) return
+  if (obj && !obj.parent && key === 'k') { e.preventDefault(); lock(items); return }
+  if (key === 'enter' && isGroup(items, pad.depth())) { e.preventDefault(); pad.enter(obj); return }
+  if (items.some(o => o.locked) && (key.startsWith('arrow') || key === 'delete' || key === 'backspace' ||
+    (key === 'enter' && obj.type !== 'image') || (e.shiftKey && ['l', 'r'].includes(key)))) { e.preventDefault(); return }
+  if (e.shiftKey && items.length > 1 && ['h', 'v', 'x', 'y'].includes(key)) {
+    e.preventDefault()
+    const mode = { h: 1, v: 4, x: 6, y: 7 }[key]!
+    if (!items.some(o => o.locked)) commit(align(items, mode, pad.depth()))
+    return
+  }
   if (items.length === 1 && obj.type === 'image' && e.shiftKey && ['l', 'r'].includes(key)) {
     rotateImage(obj, key === 'r' ? 90 : -90)
     return

@@ -218,3 +218,38 @@ test('cut and paste preserve text, cropped geometry and independent scoped origi
   assert.equal((await request('boards/work')).objects.length, 3)
   assert.equal(files().length, 2)
 })
+
+test('locked objects reject changes, cuts and annotation edits until explicitly unlocked', async t => {
+  const { request, desk, upload, restart } = await client(t)
+  const { id } = await upload('locked-image')
+  const root = 'boards/desk/objects'
+  const change = (data, status = 200) => request(root + '/' + id, 'PATCH', data, status)
+  const ellipse = { ...box, parent: id, type: 'stroke', brush: 'ellipse', points: [[0, 0], [40, 50]],
+    size: 4, color: '#445566', fill: '#fedcba', dash: 'dotted' }
+  const { id: mark } = await request(root, 'POST', ellipse, 201, { 'x-operation': 'locked-first' })
+  await change({ revision: 1, locked: true })
+  await restart()
+  await change({ revision: 2, angle: 45 }, 409)
+  await change({ revision: 2, locked: false, x: 99 }, 409)
+  await request(root + '/' + id, 'DELETE', { revision: 2 }, 409)
+  await request(root + '/' + mark, 'PATCH', { revision: 1, size: 6 }, 409)
+  await request(root + '/' + mark, 'DELETE', { revision: 1 }, 409)
+  await request(root, 'POST', ellipse, 409, { 'x-operation': 'locked-second' })
+  await request('boards/desk/capture', 'POST', { cut: true, items: [{ id, revision: 2 }], op: 'd'.repeat(32) }, 409)
+  assert.equal((await desk()).objects.length, 2)
+  await change({ revision: 2, locked: false })
+  const path = root + '/' + mark
+  for (const invalid of [{ dash: 'bad' }, { size: 0 }, { fill: 'url(x)' }, { locked: true }, { groups: [] }]) {
+    await request(path, 'PATCH', { revision: 1, ...invalid }, 400)
+  }
+  const { undo } = await request(path, 'PATCH', { revision: 1, size: 8, fill: null, dash: 'solid' })
+  await request('boards/desk/history', 'POST', { token: undo })
+  const restored = (await desk()).objects.find(o => o.id === mark)
+  assert.equal(restored.fill, '#fedcba')
+  assert.equal(restored.dash, 'dotted')
+  const entry = { id: 'a'.repeat(32), angle: 0 }
+  await change({ revision: 3, groups: [entry, entry] }, 400)
+  await change({ revision: 3, groups: [entry, { id: 'b'.repeat(32), angle: 20 }] })
+  await restart()
+  assert.equal((await desk()).objects[0].subgroups[0].angle, 20)
+})

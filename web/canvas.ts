@@ -1,9 +1,10 @@
-import { centerOf, isGroup, scaleLimits, selectionFrame, transformMembers, units } from './groups'
+import { centerOf, groupAt, groupPath, scaleLimits, selectionFrame, transformMembers, units } from './groups'
 import { alignments, magnets, ordered, type Match } from './layout'
 import { region } from './region'
 import { formatBar, styleText } from './typography'
 import { envelope, full, bounds, localPoint, resized, type Orientation } from './geometry'
-import { shape, trace, type Brush } from './pen'
+import { closed, paintBar } from './paint'
+import { shape, trace, type Paint, type Brush } from './pen'
 import { $, button, download, el, fileLabel, ink, layer, picture, type Box, type Board, type Item, type Typography } from './ui'
 
 type Point = { x: number; y: number; pressure?: number; snap?: boolean; bypass?: boolean; copy?: boolean }
@@ -13,10 +14,11 @@ type Action = {
   duplicate: (objects: Item[], delta?: Point) => void
   group: (objects: Item[], release: boolean) => void
   commit: (changes: object[]) => void
+  lock: (items: Item[]) => void
   text: (at: Point) => void
   preview: (obj: Item) => void
   stroke: (mark: object) => void
-  move: (obj: Item, to: Box | Orientation) => void
+  move: (obj: Item, to: Box | Orientation | Partial<Paint>) => void
   remove: (objects: Item[]) => void
   shift: (objects: Item[], dx: number, dy: number) => void
   menu: (e: MouseEvent, objects: Item[], at: Point) => void
@@ -29,17 +31,41 @@ const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y)
 export function canvas(actions: Action) {
   let data: Board | undefined, selection = new Set<string>(), space = false, tool = 'select'
   let tx = 0, ty = 0, zoom = 1, color = '#283833', size = 4
+  const scope: string[] = []
+  const inside = (item: Item) => scope.every((id, i) => groupAt(item, i) === id)
+  const members = () => roots().filter(inside)
+  const into = () => scope.length ? groupPath(members()[0]).slice(0, scope.length) : []
+  const nextGroup = (item: Item) => groupAt(item, scope.length)
+  const exit = button('ArrowRight', '退出编组', () => leave())
+  exit.className = 'scopeExit'
+  exit.hidden = true
+  view.append(exit)
+  function enter(item: Item) {
+    const id = nextGroup(item)
+    if (!id || !inside(item)) return
+    scope.push(id)
+    select(item.id)
+  }
+  function leave() {
+    if (!scope.length) return false
+    const children = members()
+    scope.pop()
+    setTool('select')
+    select(children.map(o => o.id))
+    return true
+  }
   let pending = false, first = true
   let gesture: { move: (p: Point) => void; finish?: () => void } | undefined
   const pointers = new Map<number, Point>()
-  const current = (id: string) => data?.objects.find(o => o.id === id)
+  let index = new Map<string, Item>()
+  const current = (id: string) => index.get(id)
   const roots = () => ordered(data?.objects ?? [])
   const coordinates = (p: Point) => ({ x: (p.x - tx) / zoom, y: (p.y - ty) / zoom })
   const compact = matchMedia('(max-width: 960px)')
   // Narrow layouts put undo and zoom above the workspace.
   const topInset = () => compact.matches ? 56 : 8
   const center = () => ({ x: view.clientWidth / 2, y: (view.clientHeight - 78 + topInset()) / 2 })
-  const isDrawing = () => ['pen', 'rect', 'arrow'].includes(tool)
+  const isDrawing = () => ['pen', 'rect', 'ellipse', 'line', 'arrow'].includes(tool)
   function screen(e: MouseEvent) {
     const rect = view.getBoundingClientRect()
     return { x: e.clientX - rect.left, y: e.clientY - rect.top, snap: e.shiftKey, bypass: e.ctrlKey || e.metaKey, copy: e.altKey,
@@ -85,25 +111,29 @@ export function canvas(actions: Action) {
   handle.title = '整体缩放'
   turn.title = '整体旋转'
   outline.append(handle, turn)
+  const enterGroup = button('Expand', '进入编组', () => enter(chosen()[0]))
+  const unlockGroup = button('Unlock', '解锁', () => actions.lock(chosen()))
   multi.append(mover, bind, release)
   const alignmentButtons = alignments.map(([name, label], i) => button(name, label, () => actions.align(chosen(), i)))
   const distribute = alignmentButtons.slice(6)
   multi.append(...alignmentButtons)
-  multi.append(button('Copy', '创建副本', () => actions.duplicate(chosen())), more())
+  multi.append(button('Copy', '创建副本', () => actions.duplicate(chosen())), enterGroup, unlockGroup, more())
+  const strokeBar = el('div', 'controls strokeBar')
   let regionTool: ReturnType<typeof region> | undefined
   function positionControls() {
     const group = selection.size > 1
-    const panel = group ? multi : world.querySelector<HTMLElement>('.object.selected .controls')
+    const panel = group ? multi : strokeBar.isConnected ? strokeBar : world.querySelector<HTMLElement>('.object.selected .controls')
     if (!panel) return
     const items = chosen(), obj = items[0]
     if (!obj) return
-    const box = envelope(items)
-    const frame = group ? selectionFrame(items) : obj
-    if (group) {
+    const box = obj.parent ? bounds(current(obj.parent)!) : envelope(items)
+    const frame = outline.isConnected ? selectionFrame(items, scope.length) : obj
+    if (outline.isConnected) {
       Object.assign(outline.style, { left: frame.x + 'px', top: frame.y + 'px', width: frame.w + 'px',
         height: frame.h + 'px', transform: 'rotate(' + (frame.angle ?? 0) + 'deg)' })
     }
-    const left = group ? tx : tx + obj.x * zoom, top = group ? ty : ty + obj.y * zoom
+    const floating = group || panel === strokeBar
+    const left = floating ? tx : tx + obj.x * zoom, top = floating ? ty : ty + obj.y * zoom
     const cx = tx + (box.x + box.w / 2) * zoom
     const x = clamp(cx - panel.offsetWidth / 2, 8, view.clientWidth - panel.offsetWidth - 8)
     const turnAbove = Math.cos((frame.angle ?? 0) * Math.PI / 180) < -.8
@@ -115,12 +145,35 @@ export function canvas(actions: Action) {
   window.addEventListener('resize', positionControls)
   function select(ids: string | string[] = []) {
     const candidates = new Set(typeof ids === 'string' ? [ids] : ids)
-    const groups = new Set(data?.objects.filter(o => candidates.has(o.id) && o.group).map(o => o.group))
-    selection = new Set(data?.objects.filter(o => candidates.has(o.id) || groups.has(o.group)).map(o => o.id))
-    $<HTMLButtonElement>('remove').disabled = !selection.size
+    const eligible = (o: Item) => inside(o.parent ? current(o.parent)! : o) && !(o.parent && current(o.parent)?.locked)
+    const groups = new Set(data?.objects.filter(o => eligible(o) && candidates.has(o.id) && nextGroup(o)).map(nextGroup))
+    selection = new Set(data?.objects.filter(o => eligible(o) && (candidates.has(o.id) || groups.has(nextGroup(o)))).map(o => o.id))
+    const items = chosen(), locked = items.some(o => o.locked || (o.parent && current(o.parent)?.locked))
+    const shapeSelected = items.length === 1 && items[0].type === 'stroke' && !items[0].parent && !locked
+    $<HTMLButtonElement>('remove').disabled = !selection.size || locked
+    exit.hidden = !scope.length
+    exit.dataset.depth = String(scope.length)
     world.classList.toggle('multiple', selection.size > 1)
+    world.classList.toggle('frozen', locked)
+    for (const card of world.querySelectorAll<HTMLElement>('.object[data-id]')) {
+      const item = current(card.dataset.id!)
+      card.classList.toggle('outside', !!item && !inside(item))
+    }
+    strokeBar.remove()
+    if (items.length === 1 && items[0].type === 'stroke' && !locked) {
+      const mark = items[0]
+      strokeBar.replaceChildren(paintBar(mark, mark.brush ?? 'line', style => actions.move(mark, style)),
+        button('Trash2', '删除', () => actions.remove([mark])))
+      if (!mark.parent) {
+        const move = button('Move', '移动', () => {})
+        move.className = 'move'
+        strokeBar.prepend(move)
+        strokeBar.append(more())
+      }
+      world.append(strokeBar)
+    }
     world.querySelectorAll('[data-id]').forEach(node => node.classList.toggle('selected', selection.has(node.getAttribute('data-id')!)))
-    const text = selection.size === 1 ? world.querySelector<HTMLElement>('.object.text.selected') : null
+    const text = !locked && selection.size === 1 ? world.querySelector<HTMLElement>('.object.text.selected') : null
     const previous = world.querySelector('.formatBar')
     if (previous && !text?.contains(previous)) previous.remove()
     if (text && !text.querySelector('.formatBar')) {
@@ -130,13 +183,21 @@ export function canvas(actions: Action) {
       text.querySelector('.move')!.after(format)
     }
     if (selection.size > 1) {
-      const items = chosen(), count = units(items).length
+      const count = units(items, scope.length).length
+      enterGroup.hidden = count !== 1
+      unlockGroup.hidden = !locked
       bind.hidden = count === 1
-      release.hidden = !items.some(o => o.group)
+      release.hidden = !items.some(nextGroup)
       for (const b of alignmentButtons) b.hidden = count === 1 || (count < 3 && distribute.includes(b))
       outline.classList.toggle('bound', count === 1)
       if (!multi.isConnected) world.append(outline, multi)
-    } else { multi.remove(); outline.remove() }
+    } else {
+      multi.remove()
+      outline.classList.remove('bound')
+      if (shapeSelected) world.append(outline)
+      else outline.remove()
+    }
+    world.classList.toggle('shapeSelected', shapeSelected)
     positionControls()
   }
   function setTool(next: string, image?: Item) {
@@ -157,12 +218,13 @@ export function canvas(actions: Action) {
       if (b.tagName === 'BUTTON') b.classList.toggle('active', b.dataset.tool === tool)
     })
     $('penOptions').hidden = !isDrawing()
+    if (isDrawing()) pens()
     $('nib').hidden = true
     if (next !== 'select') select()
     $('empty').classList.toggle('drawingMode', isDrawing() || next === 'text' || next === 'capture')
   }
   function remove() {
-    if (selection.size) actions.remove(chosen())
+    if (selection.size && !chosen().some(o => o.locked)) actions.remove(chosen())
   }
   function render() {
     if (gesture) { pending = true; return }
@@ -204,7 +266,12 @@ export function canvas(actions: Action) {
         if (obj.angle || obj.scale) face.style.transform = 'rotate(' + (obj.angle ?? 0) + 'deg) scale(' + (obj.scale ?? 1) + ')'
         face.style.setProperty('--itemScale', String(obj.scale ?? 1))
       }
-      if (obj.type !== 'stroke') {
+      if (obj.locked) {
+        card.classList.add('locked')
+        const controls = el('div', 'controls')
+        controls.append(button('Unlock', '解锁', () => actions.lock([obj]), true), more())
+        card.append(controls)
+      } else if (obj.type !== 'stroke') {
         const controls = el('div', 'controls')
         const move = button('Move', '移动', () => {})
         move.className = 'move'
@@ -224,12 +291,15 @@ export function canvas(actions: Action) {
       }
       world.append(card)
     }
+    while (scope.length && !members().length) scope.pop()
     select([...selection])
     if (first) { fit(); first = false }
   }
   function update(board?: Board) {
     data = board
+    index = new Map(board?.objects.map(o => [o.id, o]))
     if (!board) {
+      scope.length = 0
       cancel()
       hold(false)
       gesture = undefined
@@ -247,7 +317,9 @@ export function canvas(actions: Action) {
     const image = target?.type === 'image' ? target : undefined
     const svg = image ? world.querySelector<SVGSVGElement>('[data-id="' + image.id + '"] .ink')! : layer()
     if (!image) world.append(svg)
-    const mark = { points: [] as number[][], color, size, brush }
+    const mark = { points: [] as number[][], color, size, brush,
+      ...(closed(brush) ? { fill: shapeStyle.fill } : {}), ...(brush !== 'pen' ? { dash: shapeStyle.dash } : {}) }
+    const snap = brush !== 'pen' && !image ? snapper() : undefined
     const path = ink(mark)
     path.classList.add('live')
     svg.append(path)
@@ -255,13 +327,23 @@ export function canvas(actions: Action) {
     const paint = () => { frame = 0; path.setAttribute('d', trace(mark)) }
     const move = (p: Point) => {
       const worldPoint = coordinates(p)
+      if (snap) {
+        clearGuides()
+        if (!p.bypass && !p.snap) {
+          const endpoint = { ...worldPoint, w: 0, h: 0 }
+          const [x, y] = snap.point(endpoint)
+          worldPoint.x += x?.delta ?? 0
+          worldPoint.y += y?.delta ?? 0
+          showGuides(snap, { ...worldPoint, w: 0, h: 0 }, x, y)
+        }
+      }
       const { x, y } = image ? localPoint(image, worldPoint) : worldPoint
       const c = image?.crop ?? full
       const a = +(image ? (c.x + x / image.w * c.w) * image.baseW : x).toFixed(2)
       const b = +(image ? (c.y + y / image.h * c.h) * image.baseH : y).toFixed(2)
       const last = mark.points.at(-1)
       const point = [a, b]
-      if (last && (brush === 'rect' || brush === 'arrow')) {
+      if (last && brush !== 'pen') {
         mark.points = shape(brush, mark.points[0], point, mark.size, !!p.snap)
       } else {
         if (last && (mark.points.length >= 8000 || Math.hypot(last[0] - a, last[1] - b) * zoom < .65)) return
@@ -275,7 +357,8 @@ export function canvas(actions: Action) {
       cancelAnimationFrame(frame)
       paint()
       const { points } = mark
-      if (points.length === 1 && brush !== 'pen') { path.remove(); return }
+      if (brush !== 'pen' && (points.length === 1 || (closed(brush) &&
+        [0, 1].some(axis => points.every(pt => pt[axis] === points[0][axis]))))) { path.remove(); return }
       const xs = points.map(p => p[0]), ys = points.map(p => p[1])
       const x = image ? 0 : Math.min(...xs), y = image ? 0 : Math.min(...ys)
       actions.stroke({ ...mark, type: 'stroke', parent: image?.id, x, y,
@@ -302,7 +385,7 @@ export function canvas(actions: Action) {
       rect.hidden = false
       Object.assign(rect.style, { left: left + 'px', top: top + 'px', width: width + 'px', height: height + 'px' })
       const a = coordinates({ x: left, y: top }), b = coordinates({ x: left + width, y: top + height })
-      select([...initial, ...roots().filter(item => {
+      select([...initial, ...members().filter(item => {
         const o = bounds(item)
         return o.x < b.x && o.y < b.y && o.x + o.w > a.x && o.y + o.h > a.y
       }).map(o => o.id)])
@@ -311,7 +394,7 @@ export function canvas(actions: Action) {
   const guides = el('div', 'guides')
   function clearGuides() {
     guides.replaceChildren()
-    multi.style.visibility = ''
+    multi.style.visibility = strokeBar.style.visibility = ''
   }
   function showGuides(snap: ReturnType<typeof magnets>, box: Box, ...matches: (Match | undefined)[]) {
     if (!guides.isConnected) view.append(guides)
@@ -325,6 +408,7 @@ export function canvas(actions: Action) {
       line.style[vertical ? 'height' : 'width'] = Math.round((to - from) * zoom) + 16 + 'px'
       guides.append(line)
     }
+    if (!box.w || !box.h) return
     for (const axis of ['x', 'y'] as const) {
       for (const { from, to, cross, equal } of snap.intervals(box, axis)) {
         const pixels = (to - from) * zoom
@@ -341,7 +425,7 @@ export function canvas(actions: Action) {
     }
   }
   function snapper(includeSource = false) {
-    const targets = units(roots().filter(o => includeSource || !selection.has(o.id))).map(envelope).filter(b =>
+    const targets = units(members().filter(o => includeSource || !selection.has(o.id)), scope.length).map(envelope).filter(b =>
       tx + b.x * zoom < view.clientWidth && tx + (b.x + b.w) * zoom > 0 &&
       ty + b.y * zoom < view.clientHeight && ty + (b.y + b.h) * zoom > 0)
     return magnets(targets, 5 / zoom)
@@ -352,6 +436,7 @@ export function canvas(actions: Action) {
   function drag(p: Point, obj: Item) {
     if (!selection.has(obj.id)) select(obj.id)
     const items = chosen(), moving = selectedCards(items)
+    if (items.some(o => o.locked) && !p.copy) return
     const group = envelope(items), snap = snapper(p.copy)
     const ghosts: HTMLElement[] = []
     let dx = 0, dy = 0, started = false
@@ -371,15 +456,20 @@ export function canvas(actions: Action) {
       }
       dx = (to.x - p.x) / zoom
       dy = (to.y - p.y) / zoom
+      const horizontal = to.snap && Math.abs(dx) >= Math.abs(dy)
+      const vertical = to.snap && !horizontal
+      if (horizontal) dy = 0
+      if (vertical) dx = 0
       clearGuides()
       if (!to.bypass) {
-        const [x, y] = snap.drag({ ...group, x: group.x + dx, y: group.y + dy })
+        const matches = snap.drag({ ...group, x: group.x + dx, y: group.y + dy })
+        const x = vertical ? undefined : matches[0], y = horizontal ? undefined : matches[1]
         dx += x?.delta ?? 0
         dy += y?.delta ?? 0
         showGuides(snap, { ...group, x: group.x + dx, y: group.y + dy }, x, y)
       }
-      if (multi.isConnected) {
-        multi.style.visibility = 'hidden'
+      if (outline.isConnected) {
+        multi.style.visibility = strokeBar.style.visibility = 'hidden'
         outline.style.translate = dx + 'px ' + dy + 'px'
       }
       for (const { o, card } of moving) {
@@ -397,14 +487,14 @@ export function canvas(actions: Action) {
   }
   function transformSelection(p: Point, turning: boolean) {
     const items = chosen(), cards = selectedCards(items)
-    const start = selectionFrame(items), pivot = centerOf(start)
+    const start = selectionFrame(items, scope.length), pivot = centerOf(start)
     const snap = snapper(), limits = scaleLimits(items)
     const bearing = (q: Point) => Math.atan2(q.y - pivot.y, q.x - pivot.x) * 180 / Math.PI
     const initial = bearing(coordinates(p))
     let degrees = 0, end: Box = start
     return { move(to: Point) {
       clearGuides()
-      multi.style.visibility = 'hidden'
+      multi.style.visibility = strokeBar.style.visibility = 'hidden'
       if (turning) {
         const step = to.snap ? 15 : 1
         const base = start.angle ?? 0
@@ -436,7 +526,7 @@ export function canvas(actions: Action) {
         height: end.h + 'px', transform: 'rotate(' + ((start.angle ?? 0) + degrees) + 'deg)' })
     }, finish() {
       outline.classList.remove('turning')
-      if (degrees || start.w !== end.w) actions.commit(transformMembers(items, start, end, degrees))
+      if (degrees || start.w !== end.w) actions.commit(transformMembers(items, start, end, degrees, scope.length))
       else render()
     } }
   }
@@ -451,7 +541,8 @@ export function canvas(actions: Action) {
         const y = rect.top + prev.y + (to.y - prev.y) * i / steps
         const path = document.elementFromPoint(x, y)?.closest<SVGPathElement>('.ink path')
         const obj = path && hitAt(path)
-        if (path && obj?.type === 'stroke') {
+        const owner = obj?.parent ? current(obj.parent) : obj
+        if (path && obj?.type === 'stroke' && owner && !owner.locked && inside(owner) && !nextGroup(owner)) {
           marked.set(obj.id, obj)
           path.style.visibility = 'hidden'
         }
@@ -467,7 +558,9 @@ export function canvas(actions: Action) {
     if (!data || tool !== 'select' || space) return
     const node = document.elementFromPoint(e.clientX, e.clientY)
     if (!node || node.closest('button,a,.editor,.selectionBounds,.controls,.turn,.resize')) return
-    const obj = hitAt(node)
+    const obj = current(node.closest<HTMLElement>('.object')?.dataset.id ?? '')
+    if (obj && nextGroup(obj)) { enter(obj); return }
+    if (obj?.locked) return
     if (obj?.type === 'text') actions.edit(obj)
     else if (obj?.type === 'image') fit([obj], 2)
     else if (!obj) actions.text(coordinates(screen(e)))
@@ -475,12 +568,13 @@ export function canvas(actions: Action) {
   view.onpointerdown = e => {
     if (!data || (pointers.size && e.pointerType !== 'touch')) return
     const node = e.target as Element
-    if (node.closest('.editor,.regionBar')) return
+    if (node.closest('.editor,.regionBar,.scopeExit')) return
     if (node.closest('.controls') && !node.closest('.move')) return
+    if (node.closest('.outside')) return
     if (regionTool && (e.button !== 0 || pointers.size > 0)) { cancel(); setTool('select'); return }
     const p = screen(e)
     const card = node.closest<HTMLElement>('.object')
-    const obj = node.closest('.multiBar .move') ? chosen()[0] : current(card?.dataset.id || '')
+    const obj = node.closest('.multiBar .move,.strokeBar .move') ? chosen()[0] : current(card?.dataset.id || '')
     const hit = hitAt(node)
     const right = e.button === 2
     const panning = space || e.button === 1 || tool === 'hand'
@@ -514,7 +608,7 @@ export function canvas(actions: Action) {
       }, finish() {
         if (moved) return
         if (tool !== 'select') setTool('select')
-        const target = hit?.parent && !selection.has(hit.id) ? obj : hit
+        const target = hit?.parent && (!selection.has(hit.id) || obj?.locked) ? obj : hit
         if (!target || !selection.has(target.id)) select(target?.id)
         actions.menu(e, chosen(), coordinates(p))
       } }
@@ -526,20 +620,32 @@ export function canvas(actions: Action) {
     } else if (tool === 'erase') {
       gesture = erase(p)
     } else if (isDrawing()) {
-      gesture = draw(p, tool as Brush, obj)
+      if (!obj?.locked && !(obj && nextGroup(obj))) gesture = draw(p, tool as Brush, obj)
+      else { setTool('select'); select(obj.id) }
     } else if (node.closest('.selectionBounds')) {
       gesture = transformSelection(p, !!node.closest('.turn'))
     } else if (!obj) {
       gesture = marquee(p, e.shiftKey)
-    } else if (hit?.parent && !e.shiftKey && !p.copy && !obj.group && !selection.has(obj.id)) {
-      select(hit.id)
+    } else if (hit?.parent && !e.shiftKey && !p.copy && !nextGroup(obj) && !obj.locked && selection.size <= 1) {
+      // A tap edits the mark. Dragging an already selected photo still moves the photo.
+      if (!selection.has(obj.id)) select(hit.id)
+      else {
+        const movePhoto = drag(p, obj)
+        let moved = false
+        gesture = { move(to) {
+          if (distance(p, to) >= 3) moved = true
+          if (moved) movePhoto?.move(to)
+        }, finish() { if (moved) movePhoto?.finish(); else select(hit.id) } }
+      }
     } else if (e.shiftKey && !node.closest('.turn,.resize')) {
       const ids = new Set(chosen().filter(o => !o.parent).map(o => o.id))
       if (ids.has(obj.id)) {
         ids.delete(obj.id)
-        if (obj.group) for (const o of chosen()) if (o.group === obj.group) ids.delete(o.id)
+        if (nextGroup(obj)) for (const o of chosen()) if (nextGroup(o) === nextGroup(obj)) ids.delete(o.id)
       } else ids.add(obj.id)
       select([...ids])
+    } else if (obj.locked && !p.copy) {
+      select(obj.id)
     } else if (card && node.closest('.turn')) {
       const frame = card.querySelector<HTMLElement>('.frame')!
       const cx = tx + (obj.x + obj.w / 2) * zoom, cy = ty + (obj.y + obj.h / 2) * zoom
@@ -631,8 +737,18 @@ export function canvas(actions: Action) {
   $('remove').onclick = remove
   document.querySelectorAll<HTMLButtonElement>('button[data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool!))
   const options = $('penOptions')
+  const shapeStyle: Partial<Paint> = { fill: null, dash: 'solid' }
   function pens() {
     options.replaceChildren()
+    if (tool !== 'pen') {
+      options.append(paintBar({ ...shapeStyle, size, color }, tool as Brush, style => {
+        if (style.color) color = style.color
+        if (style.size) size = style.size
+        Object.assign(shapeStyle, style)
+        pens()
+      }))
+      return
+    }
     for (const c of ['#283833', '#bf492e', '#286c83', '#497843', '#c78a32']) {
       const b = el('button', c === color ? 'chosen' : '')
       b.setAttribute('aria-label', '颜色 ' + c)
@@ -686,10 +802,25 @@ export function canvas(actions: Action) {
     const offset = Math.min(rect.bottom - bottom, rect.top - view.getBoundingClientRect().top - topInset())
     if (offset > 0) { ty -= offset; transform() }
   }
-  return { select, region: () => regionTool, update, render, editBox, revealEditor, place, remove, setTool, fit, hold, chosen,
-    busy: () => !!gesture, selectAll() { setTool('select'); select(roots().map(o => o.id)) },
-    weight(step: number) { size = clamp(size + step, 1, 32); pens(); return size },
+  return { select, into, enter, leave, depth: () => scope.length, members, region: () => regionTool, update, render, editBox, revealEditor, place, remove, setTool, fit, hold, chosen,
+    busy: () => !!gesture, selectAll() { setTool('select'); select(members().map(o => o.id)) },
+    weight(step: number) {
+      const items = chosen()
+      if (items.length === 1 && items[0].type === 'stroke' && !items[0].locked) {
+        const width = clamp(items[0].size + step, 1, 32)
+        if (width !== items[0].size) actions.move(items[0], { size: width })
+        return width
+      }
+      size = clamp(size + step, 1, 32)
+      pens()
+      return size
+    },
     zoomBy(step: number) { zoomAt(step ? zoom * step : 1) }, at: (e: MouseEvent) => coordinates(screen(e)),
-    focus(obj: Item, pen: boolean) { fit([obj], 2); setTool(pen ? 'pen' : 'select'); if (!pen) select(obj.id) },
-    reset() { if (gesture) cancel(); hold(false); setTool('select'); select() } }
+    focus(obj: Item, pen: boolean) {
+      scope.splice(0, scope.length, ...groupPath(obj).map(g => g.id))
+      fit([obj], 2)
+      setTool(pen ? 'pen' : 'select')
+      if (!pen) select(obj.id)
+    },
+    reset(all = false) { if (all) scope.length = 0; if (gesture) cancel(); hold(false); setTool('select'); select() } }
 }

@@ -78,10 +78,9 @@ nav .pixel { width: 18px }
 main { position: relative; flex: 1; min-height: 0; overflow: hidden }
 #viewport, #list { position: absolute; inset: 0 }
 #viewport {
-  background: radial-gradient(#81765832 .7px, transparent .95px) center / 24px 24px;
   overflow: hidden; touch-action: none;
 }
-#viewport:is([data-tool=rect],[data-tool=arrow],[data-tool=erase]) { cursor: crosshair }
+#viewport:is([data-tool=rect],[data-tool=ellipse],[data-tool=line],[data-tool=arrow],[data-tool=erase]) { cursor: crosshair }
 #viewport[data-tool=text] { cursor: text }
 #viewport[data-tool=pen] { cursor: none }
 #viewport[data-tool=hand], #viewport.panning, #viewport.panning .object { cursor: grab }
@@ -116,7 +115,7 @@ main { position: relative; flex: 1; min-height: 0; overflow: hidden }
 #zoom #scale { min-width: 51px }
 #penOptions { bottom: calc(var(--bottom) + 64px) }
 #penOptions button { padding: 0 }
-#penOptions button:after { content: ''; background: var(--color, var(--dark)); width: var(--dot, 16px); aspect-ratio: 1; border-radius: 1px }
+#penOptions > button:after { content: ''; background: var(--color, var(--dark)); width: var(--dot, 16px); aspect-ratio: 1; border-radius: 1px }
 #penOptions .chosen:after { outline: 1px solid var(--color); outline-offset: 3px }
 
 /* Objects and embedded editor */
@@ -191,7 +190,7 @@ main { position: relative; flex: 1; min-height: 0; overflow: hidden }
 #world > .ink { width: 1px; height: 1px }
 .object.stroke { pointer-events: none }
 #viewport:is([data-tool=select],[data-tool=erase]) .ink path { pointer-events: visiblePainted }
-.ink .selected { filter: drop-shadow(0 0 3px #db8b30); stroke-dasharray: 7 2 }
+.ink .selected { filter: drop-shadow(0 0 3px #db8b30) }
 #viewport:not([data-tool=select]) .object { cursor: inherit }
 #viewport:not([data-tool=select]) .object :is(button,a,.textBody) { pointer-events: none }
 
@@ -270,12 +269,12 @@ input:focus, textarea:focus { border-color: var(--accent) }
   .rowActions { margin-top: 8px; padding-top: 6px; gap: 1px }
   .rowActions button, .rowActions a { padding: 0 5px }
   #tools { gap: 0; padding: 4px; max-width: 98vw; overflow-x: auto }
-  #tools button { width: min(9vw,40px); min-width: 28px; height: 40px; padding-bottom: 0 }
+  #tools button { width: min(7.55vw,40px); min-width: 25px; height: 40px; padding-bottom: 0 }
   #tools kbd, #history b, #history #help { display: none }
   #history, #zoom { padding: 2px }
   #history button, #zoom button { min-width: 32px; height: 32px }
   #penOptions { max-width: 98vw; bottom: calc(var(--bottom) + 60px) }
-  #penOptions button { min-width: min(9.8vw,34px) }
+  #penOptions > button { min-width: min(9.8vw,34px) }
   #viewport[hidden] ~ #add { left: auto; right: 12px; transform: none; height: 40px }
   #empty { top: 43% }
   .drawing { width: 112px }
@@ -363,3 +362,61 @@ input:focus, textarea:focus { border-color: var(--accent) }
 .grip:after { content: ''; width: 7px; height: 7px; background: var(--paper); border: 1px solid var(--accent) }
 .mask.small .grip { width: 12px; height: 12px }
 .mask.small .grip:is(.n,.e,.s,.w) { display: none }
+
+/* Group editing and shape attributes */
+.scopeExit {
+  position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+  background: var(--paper); border: var(--hair) solid var(--edge); box-shadow: var(--shadow); font-size: 12px;
+}
+.scopeExit svg { transform: rotate(180deg); width: 16px }
+.scopeExit:after { content: '编组 · ' attr(data-depth) }
+@media (max-width: 580px) { .scopeExit { top: 58px } }
+.object.outside { opacity: .28 }
+.object.outside, .object.outside * { pointer-events: none !important }
+.object.locked { cursor: default }
+#world.frozen .selectionBounds, #world .locked.selected :is(.frame,.face) {
+  outline-color: var(--brass); outline-style: dashed;
+}
+#world.frozen .selectionBounds :is(.turn,.resize),
+#world.frozen .multiBar button:not(:has(.Unlock,.Expand,.More)),
+.object.locked .frame :is(.turn,.resize) { display: none }
+.controls.strokeBar, .paintBar { display: flex; align-items: center }
+.paintBar { gap: 3px; padding: 0 3px }
+.paintBar label { position: relative; width: 28px; height: 32px; display: grid; place-items: center; cursor: pointer }
+.paintBar label:before {
+  content: ''; position: absolute; inset: 6px 3px; background: var(--swatch); border: var(--hair) solid var(--edge);
+}
+.paintBar label input, .controls .paintBar label input {
+  position: absolute; inset: 0; margin: 0; width: 100%; height: 100%; padding: 0; border: 0;
+  opacity: 0; cursor: pointer; z-index: 1;
+}
+.paintBar label:has(.hex:focus) { width: 80px }
+.paintBar label input.hex:focus { opacity: 1; font: 14px Consolas, monospace; cursor: text }
+.paintBar .outlineColor:after { content: ''; position: absolute; inset: 10px 7px; background: var(--paper); pointer-events: none }
+.paintBar .unfilled:after {
+  content: ''; position: absolute; inset: 6px 3px; pointer-events: none;
+  background: linear-gradient(to bottom right, var(--paper) 46%, #a5412b 48% 52%, var(--paper) 54%);
+  border: var(--hair) solid var(--edge);
+}
+.paintBar select, .controls .paintBar select {
+  width: auto; border: 0; border-left: var(--hair) solid var(--line); padding: 3px 4px; line-height: 20px;
+  font-size: 13px; height: 28px; cursor: pointer;
+}
+.paintBar button, .controls .paintBar button { min-width: 22px; width: 22px; padding: 0 }
+.paintBar button svg { width: 15px }
+#penOptions:has(.paintBar) { padding: 4px }
+@media (max-width: 700px) {
+  #tools .pixel { width: 20px; height: 20px }
+  .controls.multiBar { overflow-x: auto; touch-action: pan-x }
+}
+
+#world.shapeSelected .object.stroke.selected .face { outline: none }
+#world.shapeSelected .selectionBounds { outline-offset: calc(4px * var(--inverse)) }
+.strokeBar .move { padding: 0 3px; min-width: 25px }
+@media (max-width: 380px) {
+  .strokeBar .move { display: none }
+  .paintBar select, .controls .paintBar select { padding: 0 2px; font-size: 12px }
+}
+
+#viewport[data-tool=capture] .outside { opacity: 1 }
+#viewport:is([data-tool=capture],[data-tool=crop]) .scopeExit { display: none }
