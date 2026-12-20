@@ -1,3 +1,4 @@
+import { sketch } from './sketch'
 import { getStroke } from 'perfect-freehand'
 
 export type Brush = 'line' | 'rect' | 'ellipse' | 'arrow' | 'pen'
@@ -6,21 +7,15 @@ export type Paint = { size: number; color: string; fill?: string | null; dash?: 
 export function dashPattern({ size, dash }: Paint) {
   return dash === 'dashed' ? [size * 3, size * 2] : dash === 'dotted' ? [.01, size * 2] : []
 }
-export type Mark = Paint & { points: number[][]; brush?: Brush }
+export type Mark = Paint & { seed?: number; points: number[][]; brush?: Brush }
 
 // Preview and replay use the same outline, including the nib taper.
-export function trace({ points, size, brush }: Mark) {
+export function trace(mark: Mark) {
+  const { points, size, brush } = mark
   if (!points.length) return ''
-  if (brush === 'ellipse' && points.length === 2) {
-    const [[x, y], [u, v]] = points
-    const rx = Math.abs(u - x) / 2, ry = Math.abs(v - y) / 2, cy = (y + v) / 2
-    return 'M' + x + ' ' + cy + 'A' + rx + ' ' + ry + ' 0 1 0 ' + u + ' ' + cy +
-      'A' + rx + ' ' + ry + ' 0 1 0 ' + x + ' ' + cy + 'Z'
-  }
-  if (brush === 'rect') return 'M' + points.join(' L') + 'Z'
-  if (brush !== 'pen') return 'M' + points.join(' L') + ' l0.01 0'
+  if (brush !== 'pen') return sketch(mark)
   const outline = getStroke(points, {
-    size: size * 1.45, thinning: .68, smoothing: .6, streamline: .35,
+    size: size * 1.45, thinning: .72, smoothing: .48, streamline: .31,
     simulatePressure: points[0].length === 2, last: true,
     start: { taper: points.length > 2 ? size * 1.2 : 0 },
     end: { taper: points.length > 2 ? size * 2.4 : 0 }

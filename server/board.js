@@ -141,13 +141,14 @@ export function newObject(input) {
   if (input.type === 'text') {
     return { ...box, ...typography(input), type: 'text', text: validateText(input.text) }
   }
-  const { points, parent, brush = 'line' } = input
+  const { points, parent, brush = 'line', seed } = input
+  if (seed !== undefined) check(Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff, '笔触参数无效')
   check(['line', 'pen', 'rect', 'ellipse', 'arrow'].includes(brush))
   check(input.type === 'stroke' && Array.isArray(points) && points.length > 0 && points.length <= 8000, '笔迹无效或过长')
   if (brush === 'ellipse') check(points.length === 2, '椭圆需要两个端点')
   check(parent == null || typeof parent === 'string')
   return {
-    ...box, type: 'stroke', parent: parent || null, ...strokeStyle(input, brush), brush,
+    ...box, type: 'stroke', parent: parent || null, ...strokeStyle(input, brush), brush, seed,
     points: points.map(p => {
       check(Array.isArray(p) && (p.length === 2 || (brush === 'pen' && p.length === 3 && p[2] >= 0 && p[2] <= 1)))
       return p.map(coord)

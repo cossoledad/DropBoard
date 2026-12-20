@@ -190,6 +190,8 @@ main { position: relative; flex: 1; min-height: 0; overflow: hidden }
 #world > .ink { width: 1px; height: 1px }
 .object.stroke { pointer-events: none }
 #viewport:is([data-tool=select],[data-tool=erase]) .ink path { pointer-events: visiblePainted }
+#viewport:is([data-tool=select],[data-tool=erase]) .ink .pick { pointer-events: visibleStroke }
+#viewport .ink path.retrace { pointer-events: none }
 .ink .selected { filter: drop-shadow(0 0 3px #db8b30) }
 #viewport:not([data-tool=select]) .object { cursor: inherit }
 #viewport:not([data-tool=select]) .object :is(button,a,.textBody) { pointer-events: none }

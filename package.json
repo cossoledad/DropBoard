@@ -9,7 +9,9 @@
     "start": "node server/main.js",
     "check": "tsc --noEmit",
     "test": "node --test test/api.test.js",
-    "test:ui": "playwright test"
+    "test:ui": "playwright test",
+    "package:win": "node scripts/package-win.js",
+    "test:standalone": "node --test test/standalone.test.js"
   },
   "dependencies": {
     "esbuild": "^0.28.2",

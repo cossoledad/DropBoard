@@ -225,7 +225,8 @@ test('locked objects reject changes, cuts and annotation edits until explicitly 
   const root = 'boards/desk/objects'
   const change = (data, status = 200) => request(root + '/' + id, 'PATCH', data, status)
   const ellipse = { ...box, parent: id, type: 'stroke', brush: 'ellipse', points: [[0, 0], [40, 50]],
-    size: 4, color: '#445566', fill: '#fedcba', dash: 'dotted' }
+    size: 4, color: '#445566', fill: '#fedcba', dash: 'dotted', seed: 0xffffffff }
+  await request(root, 'POST', { ...ellipse, seed: 0x100000000 }, 400, { 'x-operation': 'invalid-seed' })
   const { id: mark } = await request(root, 'POST', ellipse, 201, { 'x-operation': 'locked-first' })
   await change({ revision: 1, locked: true })
   await restart()
@@ -247,6 +248,7 @@ test('locked objects reject changes, cuts and annotation edits until explicitly 
   const restored = (await desk()).objects.find(o => o.id === mark)
   assert.equal(restored.fill, '#fedcba')
   assert.equal(restored.dash, 'dotted')
+  assert.equal(restored.seed, ellipse.seed)
   const entry = { id: 'a'.repeat(32), angle: 0 }
   await change({ revision: 3, groups: [entry, entry] }, 400)
   await change({ revision: 3, groups: [entry, { id: 'b'.repeat(32), angle: 20 }] })

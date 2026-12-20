@@ -1,6 +1,7 @@
 import { full, bounds, type Orientation } from './geometry'
 import { icon, type Icon } from './icons'
 import type { Group } from './groups'
+import { hatching, retrace } from './sketch'
 import { trace, dashPattern, type LineStyle, type Mark, type Brush } from './pen'
 export { icon }
 export const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
@@ -129,7 +130,7 @@ export type Item = Box & Orientation & Typography & {
   level?: number; crop?: Box | null; group?: string | null; groupAngle?: number
   id: string; type: 'image' | 'file' | 'stroke' | 'text'; created: number; revision: number
   name: string; bytes: number; text: string; attachment: string
-  parent?: string; brush?: Brush; points: number[][]; color: string; size: number; baseW: number; baseH: number
+  parent?: string; seed?: number; brush?: Brush; points: number[][]; color: string; size: number; baseW: number; baseH: number
 }
 export type Board = {
   slug: string; created: number; version: number; objects: Item[]; used: number; quota: number; fileLimit: number
@@ -162,8 +163,9 @@ export function layer() {
   return svg
 }
 export function ink(obj: Mark, id?: string) {
+  const group = document.createElementNS('http://www.w3.org/2000/svg', 'g')
   const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
-  path.setAttribute('d', trace(obj))
+  group.append(path)
   if (obj.brush === 'pen') path.setAttribute('fill', obj.color)
   else {
     path.setAttribute('stroke', obj.color)
@@ -171,8 +173,47 @@ export function ink(obj: Mark, id?: string) {
     if (obj.fill) path.setAttribute('fill', obj.fill)
     if (obj.dash && obj.dash !== 'solid') path.setAttribute('stroke-dasharray', dashPattern(obj).join(' '))
   }
-  if (id) path.dataset.id = id
-  return path
+  if (id) group.dataset.id = id
+  paintInk(group, obj)
+  // A transparent hit area follows the true geometry, including the gaps
+  // between dashes. The sketch itself never changes alignment or hit testing.
+  if (obj.points.length > 1 && obj.brush !== 'pen') {
+    const oval = obj.brush === 'ellipse'
+    const hit = document.createElementNS(group.namespaceURI, oval ? 'ellipse' : 'polyline')
+    if (oval) {
+      const [[x, y], [u, v]] = obj.points
+      hit.setAttribute('cx', String((x + u) / 2))
+      hit.setAttribute('cy', String((y + v) / 2))
+      hit.setAttribute('rx', String(Math.abs(x - u) / 2))
+      hit.setAttribute('ry', String(Math.abs(y - v) / 2))
+    } else hit.setAttribute('points', obj.points.join(' '))
+    hit.setAttribute('class', 'pick')
+    hit.setAttribute('stroke', 'transparent')
+    hit.setAttribute('stroke-width', String(obj.size + 7))
+    group.prepend(hit)
+  }
+  return group
+}
+
+export function paintInk(group: SVGGElement, obj: Mark) {
+  let last: Element = group.querySelector('path')!
+  last.setAttribute('d', trace(obj))
+  const details = [retrace(obj), hatching(obj)]
+  for (const detail of details) {
+    if (!detail?.d) continue
+    let line = last.nextElementSibling
+    if (!line) {
+      line = document.createElementNS(group.namespaceURI, 'path')
+      line.setAttribute('class', 'retrace')
+      line.setAttribute('stroke', obj.color)
+      group.append(line)
+    }
+    line.setAttribute('stroke-width', String(detail.width))
+    line.setAttribute('opacity', String(detail.opacity))
+    line.setAttribute('d', detail.d)
+    last = line
+  }
+  while (last.nextElementSibling) last.nextElementSibling.remove()
 }
 // Keep decoded previews in this board only. Downloads always go back through the server.
 const previews = new Map<string, HTMLImageElement>()

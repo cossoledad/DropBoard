@@ -1,5 +1,6 @@
 import { bounds, full } from './geometry'
 import { ordered } from './layout'
+import { hatching, retrace } from './sketch'
 import { dashPattern, trace } from './pen'
 import { $, attachmentPath, el, formatSize, toast, type Board, type Box, type Item } from './ui'
 
@@ -18,6 +19,15 @@ function stroke(ctx: Context, obj: Item) {
     if (obj.fill) { ctx.fillStyle = obj.fill; ctx.fill(path) }
     ctx.setLineDash(dashPattern(obj))
     ctx.stroke(path)
+    ctx.setLineDash([])
+    for (const detail of [retrace(obj), hatching(obj)]) {
+      if (!detail?.d) continue
+      ctx.save()
+      ctx.globalAlpha = detail.opacity
+      ctx.lineWidth = detail.width
+      ctx.stroke(new Path2D(detail.d))
+      ctx.restore()
+    }
   }
 }
 function clip(ctx: Context, obj: Item) {
@@ -105,7 +115,7 @@ function file(ctx: Context, obj: Item) {
 
 async function render(board: Board, box: Box, scale: number, bg: string, single?: Item, withInk = true) {
   const items = single ? [single] : ordered(board.objects).filter(o => {
-    const b = bounds(o), pad = (o.size || 0) * (o.scale ?? 1)
+    const b = bounds(o), pad = o.size ? (o.size * 2 + 6) * (o.scale ?? 1) : 0
     return b.x - pad < box.x + box.w && b.y - pad < box.y + box.h &&
       b.x + b.w + pad > box.x && b.y + b.h + pad > box.y
   })

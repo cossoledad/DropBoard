@@ -4,8 +4,8 @@ import { region } from './region'
 import { formatBar, styleText } from './typography'
 import { envelope, full, bounds, localPoint, resized, type Orientation } from './geometry'
 import { closed, paintBar } from './paint'
-import { shape, trace, type Paint, type Brush } from './pen'
-import { $, button, download, el, fileLabel, ink, layer, picture, type Box, type Board, type Item, type Typography } from './ui'
+import { shape, type Paint, type Brush } from './pen'
+import { $, button, download, el, fileLabel, ink, paintInk, layer, picture, type Box, type Board, type Item, type Typography } from './ui'
 
 type Point = { x: number; y: number; pressure?: number; snap?: boolean; bypass?: boolean; copy?: boolean }
 type Action = {
@@ -318,13 +318,14 @@ export function canvas(actions: Action) {
     const svg = image ? world.querySelector<SVGSVGElement>('[data-id="' + image.id + '"] .ink')! : layer()
     if (!image) world.append(svg)
     const mark = { points: [] as number[][], color, size, brush,
+      ...(brush !== 'pen' ? { seed: crypto.getRandomValues(new Uint32Array(1))[0] } : {}),
       ...(closed(brush) ? { fill: shapeStyle.fill } : {}), ...(brush !== 'pen' ? { dash: shapeStyle.dash } : {}) }
     const snap = brush !== 'pen' && !image ? snapper() : undefined
-    const path = ink(mark)
-    path.classList.add('live')
-    svg.append(path)
+    const stroke = ink(mark)
+    stroke.firstElementChild!.classList.add('live')
+    svg.append(stroke)
     let frame = 0
-    const paint = () => { frame = 0; path.setAttribute('d', trace(mark)) }
+    const paint = () => { frame = 0; paintInk(stroke, mark) }
     const move = (p: Point) => {
       const worldPoint = coordinates(p)
       if (snap) {
@@ -358,7 +359,7 @@ export function canvas(actions: Action) {
       paint()
       const { points } = mark
       if (brush !== 'pen' && (points.length === 1 || (closed(brush) &&
-        [0, 1].some(axis => points.every(pt => pt[axis] === points[0][axis]))))) { path.remove(); return }
+        [0, 1].some(axis => points.every(pt => pt[axis] === points[0][axis]))))) { stroke.remove(); return }
       const xs = points.map(p => p[0]), ys = points.map(p => p[1])
       const x = image ? 0 : Math.min(...xs), y = image ? 0 : Math.min(...ys)
       actions.stroke({ ...mark, type: 'stroke', parent: image?.id, x, y,
@@ -539,12 +540,12 @@ export function canvas(actions: Action) {
       for (let i = 1; i <= steps; i++) {
         const x = rect.left + prev.x + (to.x - prev.x) * i / steps
         const y = rect.top + prev.y + (to.y - prev.y) * i / steps
-        const path = document.elementFromPoint(x, y)?.closest<SVGPathElement>('.ink path')
-        const obj = path && hitAt(path)
+        const stroke = document.elementFromPoint(x, y)?.closest<SVGGElement>('.ink g')
+        const obj = stroke && hitAt(stroke)
         const owner = obj?.parent ? current(obj.parent) : obj
-        if (path && obj?.type === 'stroke' && owner && !owner.locked && inside(owner) && !nextGroup(owner)) {
+        if (stroke && obj?.type === 'stroke' && owner && !owner.locked && inside(owner) && !nextGroup(owner)) {
           marked.set(obj.id, obj)
-          path.style.visibility = 'hidden'
+          stroke.style.visibility = 'hidden'
         }
       }
       prev = to
